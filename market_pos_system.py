@@ -19,9 +19,16 @@ from openpyxl.styles import Font, Alignment, Border, Side
 import stripe
 import os
 
-# Database setup — prefer persistent disk
+# Database setup — force persistent disk when available
 import os
-if os.path.isdir("/data"):
+# Create /data if the disk is mounted but directory check fails
+try:
+    if not os.path.isdir("/data"):
+        os.makedirs("/data", exist_ok=True)
+except Exception:
+    pass
+
+if os.path.isdir("/data") and os.access("/data", os.W_OK):
     DB_PATH = "/data/market_pos.db"
     DB_MODE = "persistent (/data)"
 else:
@@ -133,12 +140,16 @@ def get_conn():
 def generate_barcode():
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
-def log_inventory_change(product_id, change_qty, reason, notes=""):
-    conn = get_conn()
+def log_inventory_change(product_id, change_qty, reason, notes="", conn=None):
+    close_after = False
+    if conn is None:
+        conn = get_conn()
+        close_after = True
     conn.execute("INSERT INTO inventory_log (product_id, change_qty, reason, notes) VALUES (?, ?, ?, ?)",
                  (product_id, change_qty, reason, notes))
-    conn.commit()
-    conn.close()
+    if close_after:
+        conn.commit()
+        conn.close()
 
 def get_setting(key, default=""):
     conn = get_conn()
@@ -387,7 +398,7 @@ if st.session_state.role == "vendor":
         logout()
 
 if st.session_state.role == "system_manager":
-    pages = ["All Locations", "Add Location", "All Vendors", "Dashboard", "Settings"]
+    pages = ["All Locations", "Add Location", "All Vendors", "Dashboard", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Vendors", "All Inventory", "Checkout / POS", "Settlements & Payments", "Reports"]
 elif st.session_state.role == "vendor":
@@ -536,6 +547,66 @@ if st.session_state.role == "system_manager":
         c1.metric("Locations", n_loc)
         c2.metric("Vendors", n_ven)
         c3.metric("Products", n_prod)
+
+    elif page == "Reports":
+        st.header("System Reports")
+        
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            d1 = st.date_input("From", date.today()-timedelta(days=30), key="sm_from")
+        with col2:
+            d2 = st.date_input("To", date.today(), key="sm_to")
+        with col3:
+            locs = pd.read_sql("SELECT id, name FROM locations", get_conn())
+            loc_options = ["All Locations"] + locs["name"].tolist() if not locs.empty else ["All Locations"]
+            sel_loc = st.selectbox("Location", loc_options)
+        
+        params = [d1.isoformat(), d2.isoformat()]
+        loc_filter = ""
+        if sel_loc != "All Locations" and not locs.empty:
+            loc_id_sel = int(locs[locs.name == sel_loc].iloc[0].id)
+            loc_filter = "AND s.location_id = ?"
+            params.append(loc_id_sel)
+        
+        sales = pd.read_sql(f"""
+            SELECT l.name as Location, v.name as Vendor,
+                   SUM(si.line_total) as Gross_Sales,
+                   SUM(si.quantity) as Items_Sold,
+                   COUNT(DISTINCT s.id) as Transactions
+            FROM sale_items si
+            JOIN sales s ON si.sale_id = s.id
+            JOIN vendors v ON si.vendor_id = v.id
+            JOIN locations l ON s.location_id = l.id
+            WHERE date(s.sale_date) BETWEEN ? AND ? {loc_filter}
+            GROUP BY l.id, v.id
+            ORDER BY l.name, v.name
+        """, get_conn(), params=params)
+        
+        st.caption(f"Period: {d1} to {d2}  |  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+        
+        if sales.empty:
+            st.info("No sales in this period.")
+        else:
+            fees = pd.read_sql("SELECT name, fee_percent FROM vendors", get_conn())
+            sales = sales.merge(fees, left_on="Vendor", right_on="name", how="left")
+            sales["Fee"] = sales["Gross_Sales"] * (sales["fee_percent"].fillna(10)/100)
+            sales["Net_to_Vendor"] = sales["Gross_Sales"] - sales["Fee"]
+            
+            for loc in sales["Location"].unique():
+                st.subheader(loc)
+                loc_df = sales[sales.Location == loc][["Vendor", "Gross_Sales", "Items_Sold", "Transactions", "fee_percent", "Fee", "Net_to_Vendor"]]
+                st.dataframe(loc_df, use_container_width=True)
+                st.markdown(f"**{loc} Subtotal:** ${loc_df['Gross_Sales'].sum():.2f}  |  Fee: ${loc_df['Fee'].sum():.2f}  |  Net: ${loc_df['Net_to_Vendor'].sum():.2f}")
+                st.markdown("---")
+            
+            st.metric("Grand Total", f"${sales['Gross_Sales'].sum():.2f}")
+            
+            col1, col2 = st.columns(2)
+            with col1:
+                st.download_button("Excel", to_excel(sales[["Location","Vendor","Gross_Sales","Items_Sold","Transactions","fee_percent","Fee","Net_to_Vendor"]]),
+                                   f"system_report_{d1}_{d2}.xlsx")
+            with col2:
+                st.download_button("CSV", sales.to_csv(index=False), f"system_report_{d1}_{d2}.csv")
 
     elif page == "Settings":
         st.header("System Settings")
@@ -838,7 +909,34 @@ elif st.session_state.role == "location_admin":
 
     elif page == "Reports":
         st.header(f"{loc_name} — Reports")
-        st.info("Location-scoped reports.")
+        st.caption(f"Location: {loc_name}  |  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+        
+        d1 = st.date_input("From", date.today()-timedelta(days=30), key="rep_from")
+        d2 = st.date_input("To", date.today(), key="rep_to")
+        
+        sales = pd.read_sql("""
+            SELECT datetime(s.sale_date) as DateTime, l.name as Location,
+                   p.name as Product, v.name as Vendor, si.quantity as Qty,
+                   si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
+            FROM sale_items si
+            JOIN sales s ON si.sale_id = s.id
+            JOIN products p ON si.product_id = p.id
+            JOIN vendors v ON si.vendor_id = v.id
+            JOIN locations l ON s.location_id = l.id
+            WHERE s.location_id = ? AND date(s.sale_date) BETWEEN ? AND ?
+            ORDER BY s.sale_date DESC
+        """, get_conn(), params=(loc_id, d1.isoformat(), d2.isoformat()))
+        
+        if sales.empty:
+            st.info("No sales in this period.")
+        else:
+            st.dataframe(sales, use_container_width=True)
+            st.metric("Total Sales", f"${sales['Total'].sum():.2f}")
+            col1, col2 = st.columns(2)
+            with col1:
+                st.download_button("Excel", to_excel(sales), f"sales_{loc_name}_{d1}_{d2}.xlsx")
+            with col2:
+                st.download_button("CSV", sales.to_csv(index=False), f"sales_{loc_name}_{d1}_{d2}.csv")
 
 # ==================== OLD BLOCK (disabled so vendor pages work) ====================
 elif False:  # was: st.session_state.role in ("vendor", "customer")
@@ -1283,9 +1381,13 @@ elif st.session_state.role == "vendor":
         d1 = st.date_input("From", date.today()-timedelta(days=30))
         d2 = st.date_input("To", date.today())
         sales = pd.read_sql("""
-            SELECT date(s.sale_date) as Date, p.name as Product, si.quantity as Qty,
-                   si.unit_price as Price, si.line_total as Total
-            FROM sale_items si JOIN sales s ON si.sale_id=s.id JOIN products p ON si.product_id=p.id
+            SELECT datetime(s.sale_date) as DateTime, l.name as Location,
+                   p.name as Product, si.quantity as Qty,
+                   si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
+            FROM sale_items si 
+            JOIN sales s ON si.sale_id=s.id 
+            JOIN products p ON si.product_id=p.id
+            JOIN locations l ON s.location_id = l.id
             WHERE si.vendor_id=? AND date(s.sale_date) BETWEEN ? AND ?
             ORDER BY s.sale_date DESC
         """, get_conn(), params=(vid, d1.isoformat(), d2.isoformat()))
@@ -1438,7 +1540,7 @@ elif st.session_state.role == "customer":
                         except Exception as e:
                             st.error(f"Could not start payment: {e}")
             else:
-                if st.button("✅ Complete Purchase", type="primary", use_container_width=True, disabled=not can_complete):
+                if st.button("Complete Purchase", type="primary", use_container_width=True, disabled=not can_complete):
                     conn = get_conn()
                     c = conn.cursor()
                     loc_id = st.session_state.get("location_id")
