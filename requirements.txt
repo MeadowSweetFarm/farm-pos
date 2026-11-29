@@ -5,3 +5,4 @@ pillow
 reportlab
 openpyxl
 stripe
+flask

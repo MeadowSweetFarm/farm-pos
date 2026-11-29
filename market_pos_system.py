@@ -19,9 +19,12 @@ from openpyxl.styles import Font, Alignment, Border, Side
 import stripe
 import os
 
-# Database setup — use persistent disk if available
+# Database setup — prefer persistent disk
 import os
-DB_PATH = "/data/market_pos.db" if os.path.exists("/data") else "market_pos.db"
+if os.path.isdir("/data"):
+    DB_PATH = "/data/market_pos.db"
+else:
+    DB_PATH = "market_pos.db"
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
@@ -1304,6 +1307,38 @@ elif st.session_state.role == "vendor":
 
 # ==================== CUSTOMER CHECKOUT ====================
 elif st.session_state.role == "customer":
+    # Handle return from Stripe Checkout
+    qp = st.query_params
+    if qp.get("payment") == "success" and st.session_state.get("pending_checkout"):
+        pending = st.session_state.pending_checkout
+        stripe_key = get_setting("stripe_secret_key")
+        if stripe_key:
+            stripe.api_key = stripe_key
+            try:
+                sess = stripe.checkout.Session.retrieve(pending["session_id"])
+                if sess.payment_status == "paid":
+                    conn = get_conn()
+                    c = conn.cursor()
+                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)",
+                              (pending["location_id"], pending["total"], "Card"))
+                    sale_id = c.lastrowid
+                    for item in pending["cart"]:
+                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
+                                     VALUES (?,?,?,?,?,?)""",
+                                  (sale_id, item["product_id"], item["vendor_id"], item["qty"], item["price"], item["price"]*item["qty"]))
+                        c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
+                                  (item["qty"], pending["location_id"], item["product_id"]))
+                    conn.commit()
+                    conn.close()
+                    st.success(f"Payment received. Purchase #{sale_id} for ${pending['total']:.2f} completed.")
+                    st.session_state.cart = []
+                    st.session_state.pending_checkout = None
+                    st.query_params.clear()
+                    st.balloons()
+                    st.rerun()
+            except Exception as e:
+                st.error(f"Could not confirm payment: {e}")
+    
     st.header("Farm Fresh Montana — Checkout")
     st.markdown("Scan or type product barcodes to add items to your order.")
     
@@ -1365,28 +1400,64 @@ elif st.session_state.role == "customer":
         col1, col2 = st.columns(2)
         with col1:
             can_complete = (payment_method != "Cash") or (amount_tendered >= total)
-            if st.button("✅ Complete Purchase", type="primary", use_container_width=True, disabled=not can_complete):
-                conn = get_conn()
-                c = conn.cursor()
-                loc_id = st.session_state.get("location_id")
-                c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)", 
-                          (loc_id, total, payment_method))
-                sale_id = c.lastrowid
-                for item in st.session_state.cart:
-                    c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
-                                 VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
-                                 item["qty"], item["price"], item["price"]*item["qty"]))
-                    c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
-                              (item["qty"], loc_id, item["product_id"]))
-                    log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
-                conn.commit()
-                conn.close()
-                st.success(f"Thank you! Purchase #{sale_id} for ${total:.2f} completed ({payment_method}).")
-                if payment_method == "Cash" and change_due > 0:
-                    st.info(f"Please give customer **${change_due:.2f}** in change.")
-                st.session_state.cart = []
-                st.balloons()
-                st.rerun()
+            if payment_method == "Card":
+                if st.button("Pay with Card", type="primary", use_container_width=True):
+                    stripe_key = get_setting("stripe_secret_key")
+                    if not stripe_key:
+                        st.error("Stripe is not configured. Ask the System Manager to add the Stripe Secret Key in Settings.")
+                    else:
+                        try:
+                            stripe.api_key = stripe_key
+                            line_items = []
+                            for item in st.session_state.cart:
+                                line_items.append({
+                                    "price_data": {
+                                        "currency": "usd",
+                                        "product_data": {"name": item["name"]},
+                                        "unit_amount": int(item["price"] * 100),
+                                    },
+                                    "quantity": item["qty"],
+                                })
+                            session = stripe.checkout.Session.create(
+                                payment_method_types=["card"],
+                                line_items=line_items,
+                                mode="payment",
+                                success_url=st.context.url + "?payment=success",
+                                cancel_url=st.context.url + "?payment=cancel",
+                            )
+                            st.session_state.pending_checkout = {
+                                "session_id": session.id,
+                                "cart": st.session_state.cart.copy(),
+                                "total": total,
+                                "location_id": st.session_state.get("location_id"),
+                            }
+                            st.markdown(f"[Click here to pay]({session.url})")
+                            st.info("After payment, return to this page to complete the sale.")
+                        except Exception as e:
+                            st.error(f"Could not start payment: {e}")
+            else:
+                if st.button("✅ Complete Purchase", type="primary", use_container_width=True, disabled=not can_complete):
+                    conn = get_conn()
+                    c = conn.cursor()
+                    loc_id = st.session_state.get("location_id")
+                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)", 
+                              (loc_id, total, payment_method))
+                    sale_id = c.lastrowid
+                    for item in st.session_state.cart:
+                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
+                                     VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
+                                     item["qty"], item["price"], item["price"]*item["qty"]))
+                        c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
+                                  (item["qty"], loc_id, item["product_id"]))
+                        log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
+                    conn.commit()
+                    conn.close()
+                    st.success(f"Thank you! Purchase #{sale_id} for ${total:.2f} completed ({payment_method}).")
+                    if payment_method == "Cash" and change_due > 0:
+                        st.info(f"Please give customer **${change_due:.2f}** in change.")
+                    st.session_state.cart = []
+                    st.balloons()
+                    st.rerun()
         with col2:
             if st.button("Clear Cart", use_container_width=True):
                 st.session_state.cart = []
@@ -1395,4 +1466,5 @@ elif st.session_state.role == "customer":
         st.info("Your cart is empty. Scan a product to begin.")
 
 st.sidebar.markdown("---")
+st.sidebar.caption(f"Database: {DB_MODE}")
 st.sidebar.caption("Barcode labels, PDF reports, Excel exports, and Stripe Connect structure included.")
