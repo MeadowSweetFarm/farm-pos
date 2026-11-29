@@ -23,8 +23,10 @@ import os
 import os
 if os.path.isdir("/data"):
     DB_PATH = "/data/market_pos.db"
+    DB_MODE = "persistent (/data)"
 else:
     DB_PATH = "market_pos.db"
+    DB_MODE = "temporary (will reset on deploy)"
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
