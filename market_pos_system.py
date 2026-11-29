@@ -386,7 +386,7 @@ if st.session_state.role == "system_manager":
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Vendors", "All Inventory", "Checkout / POS", "Settlements & Payments", "Reports"]
 elif st.session_state.role == "vendor":
-    pages = ["My Inventory", "Add / Edit Products", "My Sales Report"]
+    pages = ["My Inventory", "Add / Edit Products", "Deliver to Location", "My Sales Report"]
 else:
     pages = ["Checkout"]
 
@@ -640,23 +640,192 @@ elif st.session_state.role == "location_admin":
 
     elif page == "All Inventory":
         st.header(f"{loc_name} — Inventory")
-        st.info("Inventory is tracked per location. Products appear once a vendor is added and products are created.")
-        # Simplified view for now
+        st.info("Adjust quantities for products at this location. Changes are saved per location.")
+        
         prods = pd.read_sql("""
-            SELECT v.name as Vendor, p.name as Product, p.price, p.barcode,
+            SELECT p.id as product_id, v.name as Vendor, p.name as Product, p.price, p.barcode,
                    COALESCE(li.inventory, 0) as inventory
             FROM location_vendors lv
             JOIN vendors v ON lv.vendor_id=v.id
             JOIN products p ON p.vendor_id=v.id
             LEFT JOIN location_inventory li ON li.product_id=p.id AND li.location_id=?
             WHERE lv.location_id=?
+            ORDER BY v.name, p.name
         """, get_conn(), params=(loc_id, loc_id))
-        st.dataframe(prods, use_container_width=True)
+        
+        if prods.empty:
+            st.info("No products yet. Add vendors and have them create products.")
+        else:
+            st.dataframe(prods[["Vendor", "Product", "price", "barcode", "inventory"]], use_container_width=True)
+            
+            st.subheader("Adjust Inventory")
+            for _, row in prods.iterrows():
+                col1, col2, col3 = st.columns([3, 1, 1])
+                with col1:
+                    st.write(f"**{row['Product']}** ({row['Vendor']})")
+                with col2:
+                    new_qty = st.number_input("Qty", value=int(row["inventory"]), min_value=0, key=f"qty_{row['product_id']}")
+                with col3:
+                    if st.button("Save", key=f"save_{row['product_id']}"):
+                        conn = get_conn()
+                        conn.execute("""INSERT INTO location_inventory (location_id, product_id, inventory)
+                                        VALUES (?, ?, ?)
+                                        ON CONFLICT(location_id, product_id) DO UPDATE SET inventory=?""",
+                                     (loc_id, int(row["product_id"]), new_qty, new_qty))
+                        conn.commit()
+                        conn.close()
+                        st.success("Updated")
+                        st.rerun()
 
     elif page == "Checkout / POS":
         st.header(f"{loc_name} — Checkout")
-        st.info("Checkout uses location-specific inventory.")
-        # Reuse similar cart logic; full implementation continues below in shared section if needed
+        
+        if "cart" not in st.session_state:
+            st.session_state.cart = []
+        
+        barcode_input = st.text_input("Scan or type barcode", key="loc_barcode")
+        if barcode_input:
+            prod = pd.read_sql("""
+                SELECT p.id, p.name, p.price, p.vendor_id, v.name as vendor_name,
+                       COALESCE(li.inventory, 0) as inventory
+                FROM products p
+                JOIN vendors v ON p.vendor_id = v.id
+                JOIN location_vendors lv ON lv.vendor_id = v.id AND lv.location_id = ?
+                LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
+                WHERE p.barcode = ?
+            """, get_conn(), params=(loc_id, loc_id, barcode_input.strip()))
+            
+            if not prod.empty:
+                p = prod.iloc[0]
+                if p.inventory > 0:
+                    existing = next((i for i in st.session_state.cart if i["product_id"] == p.id), None)
+                    if existing:
+                        if existing["qty"] < p.inventory:
+                            existing["qty"] += 1
+                    else:
+                        st.session_state.cart.append({
+                            "product_id": int(p.id), "name": p.name, "price": float(p.price),
+                            "qty": 1, "vendor_id": int(p.vendor_id), "vendor_name": p.vendor_name
+                        })
+                    st.success(f"Added {p.name}")
+                    st.rerun()
+                else:
+                    st.error(f"{p.name} is out of stock at this location")
+            else:
+                st.error("Product not found at this location")
+        
+        if st.session_state.cart:
+            cart_df = pd.DataFrame(st.session_state.cart)
+            cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
+            st.dataframe(cart_df[["vendor_name", "name", "qty", "price", "line_total"]], use_container_width=True)
+            total = cart_df["line_total"].sum()
+            st.metric("Total", f"${total:.2f}")
+            
+            payment_method = st.selectbox("Payment Method", ["Cash", "Card", "Other"])
+            amount_tendered = 0.0
+            if payment_method == "Cash":
+                amount_tendered = st.number_input("Amount Tendered", min_value=0.0, value=float(total), step=0.25)
+                change = max(0.0, amount_tendered - total)
+                if amount_tendered >= total:
+                    st.success(f"Change Due: ${change:.2f}")
+                else:
+                    st.warning(f"Still owed: ${total - amount_tendered:.2f}")
+            
+            can_complete = (payment_method != "Cash") or (amount_tendered >= total)
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("Complete Sale", type="primary", disabled=not can_complete):
+                    conn = get_conn()
+                    c = conn.cursor()
+                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)",
+                              (loc_id, total, payment_method))
+                    sale_id = c.lastrowid
+                    for item in st.session_state.cart:
+                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
+                                     VALUES (?,?,?,?,?,?)""",
+                                  (sale_id, item["product_id"], item["vendor_id"], item["qty"], item["price"], item["price"]*item["qty"]))
+                        # Deduct from location inventory
+                        c.execute("""UPDATE location_inventory SET inventory = inventory - ? 
+                                     WHERE location_id=? AND product_id=?""",
+                                  (item["qty"], loc_id, item["product_id"]))
+                    conn.commit()
+                    conn.close()
+                    
+                    # Build receipt data
+                    st.session_state.last_receipt = {
+                        "sale_id": sale_id,
+                        "total": total,
+                        "payment_method": payment_method,
+                        "items": st.session_state.cart.copy(),
+                        "location_name": loc_name,
+                        "location_id": loc_id
+                    }
+                    st.session_state.cart = []
+                    st.rerun()
+            with col2:
+                if st.button("Clear Cart"):
+                    st.session_state.cart = []
+                    st.rerun()
+        else:
+            st.info("Scan a barcode to begin.")
+        
+        # Show receipt if one was just completed
+        if "last_receipt" in st.session_state and st.session_state.last_receipt:
+            rec = st.session_state.last_receipt
+            loc_info = pd.read_sql("SELECT address, website FROM locations WHERE id=?", get_conn(), params=(rec["location_id"],))
+            address = loc_info.iloc[0]["address"] if not loc_info.empty else ""
+            website = loc_info.iloc[0]["website"] if not loc_info.empty else ""
+            
+            st.markdown("---")
+            st.markdown("<h3 style='text-align:center;'>Pick Up Receipt</h3>", unsafe_allow_html=True)
+            
+            # Side-by-side header: small logo + name on left, larger location on right
+            col_l, col_r = st.columns([1, 2])
+            with col_l:
+                try:
+                    st.image("logo_circular.jpg", width=60)
+                except:
+                    pass
+                st.markdown("<p style='font-size:0.85rem; margin-top:4px;'>Fresh Market Montana</p>", unsafe_allow_html=True)
+            with col_r:
+                st.markdown(f"<h3 style='margin:0;'>{rec['location_name']}</h3>", unsafe_allow_html=True)
+                if address:
+                    st.markdown(address)
+                if website:
+                    st.markdown(website)
+            
+            st.markdown("---")
+            
+            # Group items by vendor
+            items = rec["items"]
+            vendors = {}
+            for item in items:
+                v = item["vendor_name"]
+                if v not in vendors:
+                    vendors[v] = []
+                vendors[v].append(item)
+            
+            grand_total = 0.0
+            for vendor, vitems in vendors.items():
+                st.markdown(f"**{vendor}**")
+                vsub = 0.0
+                for it in vitems:
+                    line = it["price"] * it["qty"]
+                    vsub += line
+                    st.write(f"{it['name']}  ×{it['qty']}  @ ${it['price']:.2f}  =  ${line:.2f}")
+                st.markdown(f"Vendor Subtotal: **${vsub:.2f}**")
+                st.markdown("")
+                grand_total += vsub
+            
+            st.markdown("---")
+            st.markdown(f"**Total: ${grand_total:.2f}**")
+            st.markdown(f"Payment: {rec['payment_method']}")
+            st.markdown("---")
+            st.markdown(f"Thank you for stopping by {rec['location_name']}")
+            
+            if st.button("Close Receipt"):
+                st.session_state.last_receipt = None
+                st.rerun()
 
     elif page == "Settlements & Payments":
         st.header(f"{loc_name} — Settlements")
@@ -1042,6 +1211,71 @@ elif st.session_state.role == "vendor":
                             conn.close()
                             st.success("Deleted")
                             st.rerun()
+
+    elif page == "Deliver to Location":
+        st.header(f"{vname} — Deliver to Location")
+        st.write("Select a location, enter delivery quantities, and save to add stock.")
+        
+        # Locations this vendor is linked to
+        locs = pd.read_sql("""
+            SELECT l.id, l.name 
+            FROM locations l
+            JOIN location_vendors lv ON lv.location_id = l.id
+            WHERE lv.vendor_id = ?
+        """, get_conn(), params=(vid,))
+        
+        if locs.empty:
+            st.info("You are not linked to any locations yet. Ask a Location Admin to add you.")
+        else:
+            sel_loc = st.selectbox("Select Location", locs["name"].tolist())
+            loc_row = locs[locs.name == sel_loc].iloc[0]
+            selected_loc_id = int(loc_row.id)
+            
+            prods = pd.read_sql("""
+                SELECT p.id, p.name, p.price, p.barcode,
+                       COALESCE(li.inventory, 0) as current_qty
+                FROM products p
+                LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
+                WHERE p.vendor_id = ?
+                ORDER BY p.name
+            """, get_conn(), params=(selected_loc_id, vid))
+            
+            if prods.empty:
+                st.info("You have no products yet. Add products first.")
+            else:
+                st.subheader(f"Delivery to {sel_loc}")
+                deliveries = {}
+                for _, row in prods.iterrows():
+                    col1, col2, col3 = st.columns([3, 1, 1])
+                    with col1:
+                        st.write(f"**{row['name']}**")
+                    with col2:
+                        st.write(f"Current: {int(row['current_qty'])}")
+                    with col3:
+                        deliveries[row['id']] = st.number_input(
+                            "Deliver", min_value=0, value=0, step=1, key=f"del_{row['id']}"
+                        )
+                
+                if st.button("Save Delivery", type="primary"):
+                    conn = get_conn()
+                    c = conn.cursor()
+                    updated = 0
+                    for pid, qty in deliveries.items():
+                        if qty > 0:
+                            c.execute("""INSERT INTO location_inventory (location_id, product_id, inventory)
+                                         VALUES (?, ?, ?)
+                                         ON CONFLICT(location_id, product_id) DO UPDATE 
+                                         SET inventory = inventory + ?""",
+                                      (selected_loc_id, pid, qty, qty))
+                            log_inventory_change(pid, qty, "Vendor delivery", f"Location: {sel_loc}")
+                            updated += 1
+                    conn.commit()
+                    conn.close()
+                    if updated:
+                        st.success(f"Delivery saved — {updated} product(s) updated at {sel_loc}.")
+                        st.rerun()
+                    else:
+                        st.warning("Enter a quantity greater than 0 for at least one product.")
 
     elif page == "My Sales Report":
         st.header(f"{vname} — Sales")
