@@ -1100,9 +1100,9 @@ elif st.session_state.role == "vendor":
         st.header(f"{vname} — Add / Edit Products")
         
         st.subheader("Add New Product")
+        st.caption("Products are created here. Inventory quantities are set at each location.")
         name = st.text_input("Product Name")
         price = st.number_input("Price", min_value=0.01, value=5.0, step=0.25)
-        qty = st.number_input("Initial Quantity", min_value=0, value=0)
         category = st.text_input("Category")
         
         if st.button("Add Product", type="primary"):
@@ -1112,12 +1112,9 @@ elif st.session_state.role == "vendor":
                     conn = get_conn()
                     c = conn.cursor()
                     c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category) VALUES (?,?,?,?,?,?)",
-                              (vid, name, price, bc, qty, category or None))
-                    pid = c.lastrowid
+                              (vid, name, price, bc, 0, category or None))
                     conn.commit()
                     conn.close()
-                    if qty:
-                        log_inventory_change(pid, qty, "Initial delivery")
                     st.success(f"Added {name} — Barcode: {bc}")
                     st.rerun()
                 except Exception as e:
@@ -1127,7 +1124,7 @@ elif st.session_state.role == "vendor":
         
         st.markdown("---")
         st.subheader("Import Products from Excel")
-        st.caption("Upload an Excel file with columns: Name, Price, Quantity, Category, Barcode (optional). Missing barcodes will be auto-generated.")
+        st.caption("Upload an Excel file with columns: Name, Price, Category (optional), Barcode (optional). Inventory is set later at each location. Missing barcodes will be auto-generated.")
         
         uploaded = st.file_uploader("Choose Excel file", type=["xlsx", "xls"], key="product_import")
         if uploaded and st.button("Import Products"):
@@ -1148,7 +1145,6 @@ elif st.session_state.role == "vendor":
                         if not name:
                             continue
                         price = float(row.get("price", 0))
-                        qty = int(row.get("quantity", row.get("qty", 0)) or 0)
                         category = str(row.get("category", "")).strip() or None
                         barcode = str(row.get("barcode", "")).strip()
                         if not barcode or barcode.lower() == "nan":
@@ -1157,7 +1153,7 @@ elif st.session_state.role == "vendor":
                         try:
                             c.execute("""INSERT INTO products (vendor_id, name, price, barcode, inventory, category)
                                          VALUES (?,?,?,?,?,?)""",
-                                      (vid, name, price, barcode, qty, category))
+                                      (vid, name, price, barcode, 0, category))
                             pid = c.lastrowid
                             if qty:
                                 log_inventory_change(pid, qty, "Excel import")
@@ -1316,25 +1312,35 @@ elif st.session_state.role == "customer":
     
     barcode_input = st.text_input("Scan or type barcode", key="cust_barcode")
     if barcode_input:
-        prod = pd.read_sql("""
-            SELECT p.id, p.name, p.price, p.inventory, p.vendor_id, v.name as vendor_name
-            FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.barcode=?
-        """, get_conn(), params=(barcode_input,))
-        if not prod.empty and prod.iloc[0].inventory > 0:
-            p = prod.iloc[0]
-            existing = next((i for i in st.session_state.cart if i["product_id"]==p.id), None)
-            if existing:
-                if existing["qty"] < p.inventory:
-                    existing["qty"] += 1
-            else:
-                st.session_state.cart.append({
-                    "product_id": int(p.id), "name": p.name, "price": float(p.price),
-                    "qty": 1, "vendor_id": int(p.vendor_id), "vendor_name": p.vendor_name
-                })
-            st.success(f"Added {p.name}")
-            st.rerun()
+        loc_id = st.session_state.get("location_id")
+        if not loc_id:
+            st.error("No location selected.")
         else:
-            st.error("Not found or out of stock")
+            prod = pd.read_sql("""
+                SELECT p.id, p.name, p.price, p.vendor_id, v.name as vendor_name,
+                       COALESCE(li.inventory, 0) as inventory
+                FROM products p
+                JOIN vendors v ON p.vendor_id = v.id
+                JOIN location_vendors lv ON lv.vendor_id = v.id AND lv.location_id = ?
+                LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
+                WHERE p.barcode = ?
+            """, get_conn(), params=(loc_id, loc_id, barcode_input.strip()))
+            
+            if not prod.empty and prod.iloc[0].inventory > 0:
+                p = prod.iloc[0]
+                existing = next((i for i in st.session_state.cart if i["product_id"]==p.id), None)
+                if existing:
+                    if existing["qty"] < p.inventory:
+                        existing["qty"] += 1
+                else:
+                    st.session_state.cart.append({
+                        "product_id": int(p.id), "name": p.name, "price": float(p.price),
+                        "qty": 1, "vendor_id": int(p.vendor_id), "vendor_name": p.vendor_name
+                    })
+                st.success(f"Added {p.name}")
+                st.rerun()
+            else:
+                st.error("Not found or out of stock at this location")
     
     if st.session_state.cart:
         cart_df = pd.DataFrame(st.session_state.cart)
@@ -1370,7 +1376,8 @@ elif st.session_state.role == "customer":
                     c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
                                  VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
                                  item["qty"], item["price"], item["price"]*item["qty"]))
-                    c.execute("UPDATE products SET inventory = inventory - ? WHERE id=?", (item["qty"], item["product_id"]))
+                    c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
+                              (item["qty"], loc_id, item["product_id"]))
                     log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
                 conn.commit()
                 conn.close()
