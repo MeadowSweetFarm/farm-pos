@@ -19,123 +19,224 @@ from openpyxl.styles import Font, Alignment, Border, Side
 import stripe
 import os
 
-# Database setup — force persistent disk when available
-import os
-# Create /data if the disk is mounted but directory check fails
-try:
-    if not os.path.isdir("/data"):
-        os.makedirs("/data", exist_ok=True)
-except Exception:
-    pass
+# Database: use Supabase (PostgreSQL) when DATABASE_URL is set, otherwise SQLite
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+USE_POSTGRES = bool(DATABASE_URL)
 
-if os.path.isdir("/data") and os.access("/data", os.W_OK):
-    DB_PATH = "/data/market_pos.db"
-    DB_MODE = "persistent (/data)"
+if USE_POSTGRES:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+    DB_MODE = "Supabase (PostgreSQL)"
 else:
-    DB_PATH = "market_pos.db"
-    DB_MODE = "temporary (will reset on deploy)"
+    # Fallback SQLite
+    try:
+        if not os.path.isdir("/data"):
+            os.makedirs("/data", exist_ok=True)
+    except Exception:
+        pass
+    if os.path.isdir("/data") and os.access("/data", os.W_OK):
+        DB_PATH = "/data/market_pos.db"
+        DB_MODE = "persistent (/data)"
+    else:
+        DB_PATH = "market_pos.db"
+        DB_MODE = "temporary (will reset on deploy)"
 
-def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS locations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
-        address TEXT,
-        phone TEXT,
-        email TEXT,
-        admin_name TEXT,
-        admin_address TEXT,
-        admin_phone TEXT,
-        admin_email TEXT,
-        admin_pin TEXT DEFAULT '1234',
-        website TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS vendors (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        name TEXT UNIQUE NOT NULL,
-        company_name TEXT,
-        address TEXT,
-        phone TEXT,
-        contact_name TEXT,
-        fee_percent REAL DEFAULT 10.0,
-        contact TEXT,
-        pin TEXT DEFAULT '1234',
-        stripe_account_id TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        location_id INTEGER,
-        vendor_id INTEGER,
-        fee_percent REAL DEFAULT 10.0,
-        pin TEXT DEFAULT '1234',
-        UNIQUE(location_id, vendor_id),
-        FOREIGN KEY (location_id) REFERENCES locations(id),
-        FOREIGN KEY (vendor_id) REFERENCES vendors(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS products (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        vendor_id INTEGER,
-        name TEXT NOT NULL,
-        price REAL NOT NULL,
-        barcode TEXT UNIQUE NOT NULL,
-        inventory INTEGER DEFAULT 0,
-        category TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (vendor_id) REFERENCES vendors(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        location_id INTEGER,
-        product_id INTEGER,
-        inventory INTEGER DEFAULT 0,
-        UNIQUE(location_id, product_id),
-        FOREIGN KEY (location_id) REFERENCES locations(id),
-        FOREIGN KEY (product_id) REFERENCES products(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS inventory_log (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        product_id INTEGER,
-        location_id INTEGER,
-        change_qty INTEGER,
-        reason TEXT,
-        notes TEXT,
-        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY (product_id) REFERENCES products(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS sales (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        location_id INTEGER,
-        sale_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        total_amount REAL,
-        payment_method TEXT,
-        FOREIGN KEY (location_id) REFERENCES locations(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS sale_items (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        sale_id INTEGER,
-        product_id INTEGER,
-        vendor_id INTEGER,
-        quantity INTEGER,
-        unit_price REAL,
-        line_total REAL,
-        FOREIGN KEY (sale_id) REFERENCES sales(id),
-        FOREIGN KEY (product_id) REFERENCES products(id)
-    )''')
-    c.execute('''CREATE TABLE IF NOT EXISTS settings (
-        key TEXT PRIMARY KEY,
-        value TEXT
-    )''')
-    conn.commit()
-    conn.close()
+class PGConn:
+    """Thin wrapper so existing ? placeholders work with psycopg2."""
+    def __init__(self, conn):
+        self._conn = conn
+    def cursor(self):
+        return self._conn.cursor()
+    def execute(self, sql, params=None):
+        if params is not None:
+            sql = sql.replace("?", "%s")
+        return self._conn.cursor().execute(sql, params)
+    def commit(self):
+        return self._conn.commit()
+    def close(self):
+        return self._conn.close()
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
 
 def get_conn():
+    if USE_POSTGRES:
+        return PGConn(psycopg2.connect(DATABASE_URL))
     conn = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
+
+def init_db():
+    conn = get_conn()
+    c = conn.cursor()
+    if USE_POSTGRES:
+        # PostgreSQL schema
+        c.execute('''CREATE TABLE IF NOT EXISTS locations (
+            id SERIAL PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL,
+            address TEXT,
+            phone TEXT,
+            email TEXT,
+            admin_name TEXT,
+            admin_address TEXT,
+            admin_phone TEXT,
+            admin_email TEXT,
+            admin_pin TEXT DEFAULT '1234',
+            website TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS vendors (
+            id SERIAL PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL,
+            company_name TEXT,
+            address TEXT,
+            phone TEXT,
+            contact_name TEXT,
+            fee_percent REAL DEFAULT 10.0,
+            contact TEXT,
+            pin TEXT DEFAULT '1234',
+            stripe_account_id TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
+            id SERIAL PRIMARY KEY,
+            location_id INTEGER,
+            vendor_id INTEGER,
+            fee_percent REAL DEFAULT 10.0,
+            pin TEXT DEFAULT '1234',
+            UNIQUE(location_id, vendor_id)
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS products (
+            id SERIAL PRIMARY KEY,
+            vendor_id INTEGER,
+            name TEXT NOT NULL,
+            price REAL NOT NULL,
+            barcode TEXT UNIQUE NOT NULL,
+            inventory INTEGER DEFAULT 0,
+            category TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
+            id SERIAL PRIMARY KEY,
+            location_id INTEGER,
+            product_id INTEGER,
+            inventory INTEGER DEFAULT 0,
+            UNIQUE(location_id, product_id)
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS inventory_log (
+            id SERIAL PRIMARY KEY,
+            product_id INTEGER,
+            location_id INTEGER,
+            change_qty INTEGER,
+            reason TEXT,
+            notes TEXT,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS sales (
+            id SERIAL PRIMARY KEY,
+            location_id INTEGER,
+            sale_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            total_amount REAL,
+            payment_method TEXT
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS sale_items (
+            id SERIAL PRIMARY KEY,
+            sale_id INTEGER,
+            product_id INTEGER,
+            vendor_id INTEGER,
+            quantity INTEGER,
+            unit_price REAL,
+            line_total REAL
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )''')
+    else:
+        # Original SQLite schema
+        c.execute('''CREATE TABLE IF NOT EXISTS locations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            address TEXT,
+            phone TEXT,
+            email TEXT,
+            admin_name TEXT,
+            admin_address TEXT,
+            admin_phone TEXT,
+            admin_email TEXT,
+            admin_pin TEXT DEFAULT '1234',
+            website TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS vendors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            company_name TEXT,
+            address TEXT,
+            phone TEXT,
+            contact_name TEXT,
+            fee_percent REAL DEFAULT 10.0,
+            contact TEXT,
+            pin TEXT DEFAULT '1234',
+            stripe_account_id TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            location_id INTEGER,
+            vendor_id INTEGER,
+            fee_percent REAL DEFAULT 10.0,
+            pin TEXT DEFAULT '1234',
+            UNIQUE(location_id, vendor_id)
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            vendor_id INTEGER,
+            name TEXT NOT NULL,
+            price REAL NOT NULL,
+            barcode TEXT UNIQUE NOT NULL,
+            inventory INTEGER DEFAULT 0,
+            category TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            location_id INTEGER,
+            product_id INTEGER,
+            inventory INTEGER DEFAULT 0,
+            UNIQUE(location_id, product_id)
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS inventory_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER,
+            location_id INTEGER,
+            change_qty INTEGER,
+            reason TEXT,
+            notes TEXT,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS sales (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            location_id INTEGER,
+            sale_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            total_amount REAL,
+            payment_method TEXT
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS sale_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id INTEGER,
+            product_id INTEGER,
+            vendor_id INTEGER,
+            quantity INTEGER,
+            unit_price REAL,
+            line_total REAL
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )''')
+    conn.commit()
+    conn.close()
 
 def generate_barcode():
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
