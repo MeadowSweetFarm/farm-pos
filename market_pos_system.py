@@ -238,7 +238,13 @@ def init_db():
     conn.commit()
     conn.close()
 
-def generate_barcode():
+def read_sql(sql, conn=None, params=None):
+    """pandas read_sql that works with both SQLite and PostgreSQL."""
+    if conn is None:
+        conn = get_conn()
+    if USE_POSTGRES and params is not None:
+        sql = sql.replace("?", "%s")
+    return pd.read_sql(sql, conn, params=params)
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
 def log_inventory_change(product_id, change_qty, reason, notes="", conn=None):
@@ -254,7 +260,7 @@ def log_inventory_change(product_id, change_qty, reason, notes="", conn=None):
 
 def get_setting(key, default=""):
     conn = get_conn()
-    row = pd.read_sql("SELECT value FROM settings WHERE key=?", conn, params=(key,))
+    row = read_sql("SELECT value FROM settings WHERE key=?", conn, params=(key,))
     conn.close()
     return row.iloc[0,0] if not row.empty else default
 
@@ -308,7 +314,7 @@ query_params = st.query_params
 if "location_id" in query_params and st.session_state.role is None:
     try:
         loc_id = int(query_params["location_id"])
-        loc = pd.read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
+        loc = read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
         if not loc.empty:
             l = loc.iloc[0]
             st.header(l["name"])
@@ -376,7 +382,7 @@ if st.session_state.role is None:
     search_term = st.text_input("Search by ZIP code or city", placeholder="Enter ZIP code or city name", label_visibility="collapsed")
     
     # Load locations
-    locations_df = pd.read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
+    locations_df = read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
     
     if search_term:
         search_lower = search_term.lower()
@@ -424,7 +430,7 @@ if st.session_state.role is None:
 
 if st.session_state.role == "location_select":
     st.subheader("Select Location")
-    locations = pd.read_sql("SELECT id, name FROM locations", get_conn())
+    locations = read_sql("SELECT id, name FROM locations", get_conn())
     if locations.empty:
         st.warning("No locations yet. System Manager must create one first.")
         if st.button("Back"): logout()
@@ -434,7 +440,7 @@ if st.session_state.role == "location_select":
     if st.button("Login"):
         lrow = locations[locations.name == sel].iloc[0]
         conn = get_conn()
-        actual = pd.read_sql("SELECT admin_pin FROM locations WHERE id=?", conn, params=(int(lrow.id),)).iloc[0,0]
+        actual = read_sql("SELECT admin_pin FROM locations WHERE id=?", conn, params=(int(lrow.id),)).iloc[0,0]
         conn.close()
         if pin == (actual or "1234"):
             st.session_state.role = "location_admin"
@@ -448,7 +454,7 @@ if st.session_state.role == "location_select":
 
 if st.session_state.role == "customer_select":
     st.subheader("Select Location for Checkout")
-    locations = pd.read_sql("SELECT id, name FROM locations", get_conn())
+    locations = read_sql("SELECT id, name FROM locations", get_conn())
     if locations.empty:
         st.warning("No locations yet.")
         if st.button("Back"): logout()
@@ -465,7 +471,7 @@ if st.session_state.role == "customer_select":
 
 if st.session_state.role == "vendor_select":
     st.subheader("Select Your Vendor")
-    vendors = pd.read_sql("SELECT id, name FROM vendors", get_conn())
+    vendors = read_sql("SELECT id, name FROM vendors", get_conn())
     if vendors.empty:
         st.warning("No vendors yet.")
         if st.button("Back"): logout()
@@ -475,7 +481,7 @@ if st.session_state.role == "vendor_select":
     if st.button("Login"):
         vrow = vendors[vendors.name == sel].iloc[0]
         conn = get_conn()
-        actual_pin = pd.read_sql("SELECT pin FROM vendors WHERE id=?", conn, params=(int(vrow.id),)).iloc[0,0]
+        actual_pin = read_sql("SELECT pin FROM vendors WHERE id=?", conn, params=(int(vrow.id),)).iloc[0,0]
         conn.close()
         if pin == (actual_pin or "1234"):
             st.session_state.role = "vendor"
@@ -598,7 +604,7 @@ def to_excel(df, sheet_name="Data"):
 if st.session_state.role == "system_manager":
     if page == "All Locations":
         st.header("All Locations")
-        locs = pd.read_sql("SELECT id, name, address, phone, email, admin_name, admin_email FROM locations", get_conn())
+        locs = read_sql("SELECT id, name, address, phone, email, admin_name, admin_email FROM locations", get_conn())
         if not locs.empty:
             st.dataframe(locs, use_container_width=True)
         else:
@@ -634,15 +640,15 @@ if st.session_state.role == "system_manager":
 
     elif page == "All Vendors":
         st.header("All Vendors (System-wide)")
-        vendors = pd.read_sql("SELECT id, name, company_name, contact_name, phone FROM vendors", get_conn())
+        vendors = read_sql("SELECT id, name, company_name, contact_name, phone FROM vendors", get_conn())
         st.dataframe(vendors, use_container_width=True)
 
     elif page == "Dashboard":
         st.header("System Dashboard")
         conn = get_conn()
-        n_loc = pd.read_sql("SELECT COUNT(*) FROM locations", conn).iloc[0,0]
-        n_ven = pd.read_sql("SELECT COUNT(*) FROM vendors", conn).iloc[0,0]
-        n_prod = pd.read_sql("SELECT COUNT(*) FROM products", conn).iloc[0,0]
+        n_loc = read_sql("SELECT COUNT(*) FROM locations", conn).iloc[0,0]
+        n_ven = read_sql("SELECT COUNT(*) FROM vendors", conn).iloc[0,0]
+        n_prod = read_sql("SELECT COUNT(*) FROM products", conn).iloc[0,0]
         conn.close()
         c1, c2, c3 = st.columns(3)
         c1.metric("Locations", n_loc)
@@ -658,7 +664,7 @@ if st.session_state.role == "system_manager":
         with col2:
             d2 = st.date_input("To", date.today(), key="sm_to")
         with col3:
-            locs = pd.read_sql("SELECT id, name FROM locations", get_conn())
+            locs = read_sql("SELECT id, name FROM locations", get_conn())
             loc_options = ["All Locations"] + locs["name"].tolist() if not locs.empty else ["All Locations"]
             sel_loc = st.selectbox("Location", loc_options)
         
@@ -669,7 +675,7 @@ if st.session_state.role == "system_manager":
             loc_filter = "AND s.location_id = ?"
             params.append(loc_id_sel)
         
-        sales = pd.read_sql(f"""
+        sales = read_sql(f"""
             SELECT l.name as Location, v.name as Vendor,
                    SUM(si.line_total) as Gross_Sales,
                    SUM(si.quantity) as Items_Sold,
@@ -688,7 +694,7 @@ if st.session_state.role == "system_manager":
         if sales.empty:
             st.info("No sales in this period.")
         else:
-            fees = pd.read_sql("SELECT name, fee_percent FROM vendors", get_conn())
+            fees = read_sql("SELECT name, fee_percent FROM vendors", get_conn())
             sales = sales.merge(fees, left_on="Vendor", right_on="name", how="left")
             sales["Fee"] = sales["Gross_Sales"] * (sales["fee_percent"].fillna(10)/100)
             sales["Net_to_Vendor"] = sales["Gross_Sales"] - sales["Fee"]
@@ -721,13 +727,13 @@ elif st.session_state.role == "location_admin":
     if page == "Location Dashboard":
         st.header(f"{loc_name} Dashboard")
         conn = get_conn()
-        n_ven = pd.read_sql("SELECT COUNT(*) FROM location_vendors WHERE location_id=?", conn, params=(loc_id,)).iloc[0,0]
+        n_ven = read_sql("SELECT COUNT(*) FROM location_vendors WHERE location_id=?", conn, params=(loc_id,)).iloc[0,0]
         conn.close()
         st.metric("Vendors at this location", n_ven)
 
     elif page == "Location Information":
         st.header(f"{loc_name} — Location Information")
-        loc = pd.read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
+        loc = read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
         if not loc.empty:
             l = loc.iloc[0]
             with st.form("edit_location"):
@@ -790,7 +796,7 @@ elif st.session_state.role == "location_admin":
                         st.success("Vendor created and added to this location.")
                         st.rerun()
             else:
-                existing = pd.read_sql("SELECT id, name FROM vendors", get_conn())
+                existing = read_sql("SELECT id, name FROM vendors", get_conn())
                 if not existing.empty:
                     sel_v = st.selectbox("Select Vendor", existing["name"].tolist())
                     fee = st.number_input("Fee % for this location", 0.0, 50.0, 10.0)
@@ -808,7 +814,7 @@ elif st.session_state.role == "location_admin":
                         except:
                             st.error("Already at this location.")
         with tab2:
-            curr = pd.read_sql("""
+            curr = read_sql("""
                 SELECT v.name, lv.fee_percent, lv.pin
                 FROM location_vendors lv JOIN vendors v ON lv.vendor_id=v.id
                 WHERE lv.location_id=?
@@ -819,7 +825,7 @@ elif st.session_state.role == "location_admin":
         st.header(f"{loc_name} — Inventory")
         st.info("Adjust quantities for products at this location. Changes are saved per location.")
         
-        prods = pd.read_sql("""
+        prods = read_sql("""
             SELECT p.id as product_id, v.name as Vendor, p.name as Product, p.price, p.barcode,
                    COALESCE(li.inventory, 0) as inventory
             FROM location_vendors lv
@@ -862,7 +868,7 @@ elif st.session_state.role == "location_admin":
         
         barcode_input = st.text_input("Scan or type barcode", key="loc_barcode")
         if barcode_input:
-            prod = pd.read_sql("""
+            prod = read_sql("""
                 SELECT p.id, p.name, p.price, p.vendor_id, v.name as vendor_name,
                        COALESCE(li.inventory, 0) as inventory
                 FROM products p
@@ -949,7 +955,7 @@ elif st.session_state.role == "location_admin":
         # Show receipt if one was just completed
         if "last_receipt" in st.session_state and st.session_state.last_receipt:
             rec = st.session_state.last_receipt
-            loc_info = pd.read_sql("SELECT address, website FROM locations WHERE id=?", get_conn(), params=(rec["location_id"],))
+            loc_info = read_sql("SELECT address, website FROM locations WHERE id=?", get_conn(), params=(rec["location_id"],))
             address = loc_info.iloc[0]["address"] if not loc_info.empty else ""
             website = loc_info.iloc[0]["website"] if not loc_info.empty else ""
             
@@ -1015,7 +1021,7 @@ elif st.session_state.role == "location_admin":
         d1 = st.date_input("From", date.today()-timedelta(days=30), key="rep_from")
         d2 = st.date_input("To", date.today(), key="rep_to")
         
-        sales = pd.read_sql("""
+        sales = read_sql("""
             SELECT datetime(s.sale_date) as DateTime, l.name as Location,
                    p.name as Product, v.name as Vendor, si.quantity as Qty,
                    si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
@@ -1044,10 +1050,10 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
     if page == "Dashboard":
         st.header("Admin Dashboard")
         conn = get_conn()
-        vendors_count = pd.read_sql("SELECT COUNT(*) as c FROM vendors", conn).iloc[0,0]
-        products_count = pd.read_sql("SELECT COUNT(*) as c FROM products", conn).iloc[0,0]
-        total_inv = pd.read_sql("SELECT SUM(inventory) as s FROM products", conn).iloc[0,0] or 0
-        today_sales = pd.read_sql("SELECT COALESCE(SUM(total_amount),0) as s FROM sales WHERE date(sale_date)=date('now')", conn).iloc[0,0]
+        vendors_count = read_sql("SELECT COUNT(*) as c FROM vendors", conn).iloc[0,0]
+        products_count = read_sql("SELECT COUNT(*) as c FROM products", conn).iloc[0,0]
+        total_inv = read_sql("SELECT SUM(inventory) as s FROM products", conn).iloc[0,0] or 0
+        today_sales = read_sql("SELECT COALESCE(SUM(total_amount),0) as s FROM sales WHERE date(sale_date)=date('now')", conn).iloc[0,0]
         conn.close()
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Vendors", vendors_count)
@@ -1055,7 +1061,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
         c3.metric("Total Units", int(total_inv))
         c4.metric("Today's Sales", f"${today_sales:.2f}")
         
-        low = pd.read_sql("""
+        low = read_sql("""
             SELECT v.name as Vendor, p.name as Product, p.inventory, p.barcode
             FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.inventory < 5 ORDER BY p.inventory
         """, get_conn())
@@ -1089,7 +1095,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
                     except sqlite3.IntegrityError:
                         st.error("Name exists.")
         
-        vendors = pd.read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
+        vendors = read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
                                  fee_percent, pin, stripe_account_id FROM vendors""", get_conn())
         if not vendors.empty:
             st.dataframe(vendors[["name","company_name","contact_name","phone","fee_percent"]], use_container_width=True)
@@ -1116,7 +1122,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
 
     elif page == "All Inventory":
         st.header("All Inventory")
-        prods = pd.read_sql("""
+        prods = read_sql("""
             SELECT p.id, v.name as Vendor, p.name as Product, p.price, p.inventory, p.barcode, p.category
             FROM products p JOIN vendors v ON p.vendor_id=v.id ORDER BY v.name, p.name
         """, get_conn())
@@ -1142,7 +1148,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
             st.session_state.cart = []
         barcode_input = st.text_input("Scan or type barcode")
         if barcode_input:
-            prod = pd.read_sql("""
+            prod = read_sql("""
                 SELECT p.id, p.name, p.price, p.inventory, p.vendor_id, v.name as vendor_name
                 FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.barcode=?
             """, get_conn(), params=(barcode_input,))
@@ -1191,7 +1197,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
         st.header("Settlements & Stripe Payouts")
         d1 = st.date_input("From", date.today()-timedelta(days=7))
         d2 = st.date_input("To", date.today())
-        settlements = pd.read_sql("""
+        settlements = read_sql("""
             SELECT v.name as Vendor, v.fee_percent, v.stripe_account_id,
                    SUM(si.line_total) as Gross_Sales, SUM(si.quantity) as Items_Sold
             FROM sale_items si JOIN sales s ON si.sale_id=s.id JOIN vendors v ON si.vendor_id=v.id
@@ -1235,7 +1241,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
         with tab1:
             d1 = st.date_input("From", date.today()-timedelta(days=30), key="r1")
             d2 = st.date_input("To", date.today(), key="r2")
-            df = pd.read_sql("""
+            df = read_sql("""
                 SELECT v.name as Vendor, SUM(si.line_total) as Sales, SUM(si.quantity) as Units
                 FROM sale_items si JOIN sales s ON si.sale_id=s.id JOIN vendors v ON si.vendor_id=v.id
                 WHERE date(s.sale_date) BETWEEN ? AND ? GROUP BY v.id ORDER BY Sales DESC
@@ -1245,7 +1251,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
                 st.bar_chart(df.set_index("Vendor")["Sales"])
                 st.download_button("Excel", to_excel(df), "sales_by_vendor.xlsx")
         with tab2:
-            df = pd.read_sql("""
+            df = read_sql("""
                 SELECT v.name as Vendor, p.name as Product, SUM(si.quantity) as Units_Sold,
                        SUM(si.line_total) as Revenue, p.inventory as Current_Stock
                 FROM sale_items si JOIN products p ON si.product_id=p.id JOIN vendors v ON p.vendor_id=v.id
@@ -1254,7 +1260,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
             st.dataframe(df, use_container_width=True)
             st.download_button("Excel", to_excel(df), "product_performance.xlsx")
         with tab3:
-            df = pd.read_sql("""
+            df = read_sql("""
                 SELECT p.name as Product, v.name as Vendor, il.change_qty, il.reason, il.notes, il.timestamp
                 FROM inventory_log il JOIN products p ON il.product_id=p.id JOIN vendors v ON p.vendor_id=v.id
                 ORDER BY il.timestamp DESC LIMIT 200
@@ -1285,7 +1291,7 @@ elif st.session_state.role == "vendor":
     
     if page == "My Inventory":
         st.header(f"{vname} — Inventory")
-        prods = pd.read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
+        prods = read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
                             get_conn(), params=(vid,))
         if not prods.empty:
             st.dataframe(prods, use_container_width=True)
@@ -1379,7 +1385,7 @@ elif st.session_state.role == "vendor":
         st.markdown("---")
         st.subheader("Existing Products")
         
-        prods = pd.read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
+        prods = read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
                             get_conn(), params=(vid,))
         
         if prods.empty:
@@ -1417,7 +1423,7 @@ elif st.session_state.role == "vendor":
         st.write("Select a location, enter delivery quantities, and save to add stock.")
         
         # Locations this vendor is linked to
-        locs = pd.read_sql("""
+        locs = read_sql("""
             SELECT l.id, l.name 
             FROM locations l
             JOIN location_vendors lv ON lv.location_id = l.id
@@ -1431,7 +1437,7 @@ elif st.session_state.role == "vendor":
             loc_row = locs[locs.name == sel_loc].iloc[0]
             selected_loc_id = int(loc_row.id)
             
-            prods = pd.read_sql("""
+            prods = read_sql("""
                 SELECT p.id, p.name, p.price, p.barcode,
                        COALESCE(li.inventory, 0) as current_qty
                 FROM products p
@@ -1481,7 +1487,7 @@ elif st.session_state.role == "vendor":
         st.header(f"{vname} — Sales")
         d1 = st.date_input("From", date.today()-timedelta(days=30))
         d2 = st.date_input("To", date.today())
-        sales = pd.read_sql("""
+        sales = read_sql("""
             SELECT datetime(s.sale_date) as DateTime, l.name as Location,
                    p.name as Product, si.quantity as Qty,
                    si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
@@ -1495,7 +1501,7 @@ elif st.session_state.role == "vendor":
         if not sales.empty:
             st.dataframe(sales, use_container_width=True)
             total = sales["Total"].sum()
-            fee_pct = pd.read_sql("SELECT fee_percent FROM vendors WHERE id=?", get_conn(), params=(vid,)).iloc[0,0]
+            fee_pct = read_sql("SELECT fee_percent FROM vendors WHERE id=?", get_conn(), params=(vid,)).iloc[0,0]
             fee = total * (fee_pct/100)
             net = total - fee
             c1,c2,c3 = st.columns(3)
@@ -1556,7 +1562,7 @@ elif st.session_state.role == "customer":
         if not loc_id:
             st.error("No location selected.")
         else:
-            prod = pd.read_sql("""
+            prod = read_sql("""
                 SELECT p.id, p.name, p.price, p.vendor_id, v.name as vendor_name,
                        COALESCE(li.inventory, 0) as inventory
                 FROM products p
