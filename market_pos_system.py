@@ -171,6 +171,10 @@ def init_db():
             key TEXT PRIMARY KEY,
             value TEXT
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS categories (
+            id SERIAL PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL
+        )''')
     else:
         # Original SQLite schema
         c.execute('''CREATE TABLE IF NOT EXISTS locations (
@@ -254,8 +258,15 @@ def init_db():
             key TEXT PRIMARY KEY,
             value TEXT
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL
+        )''')
     conn.commit()
     conn.close()
+
+def generate_barcode():
+    return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
 def read_sql(sql, conn=None, params=None):
     """pandas read_sql that works with both SQLite and PostgreSQL."""
@@ -264,7 +275,6 @@ def read_sql(sql, conn=None, params=None):
     if USE_POSTGRES and params is not None:
         sql = sql.replace("?", "%s")
     return pd.read_sql(sql, conn, params=params)
-    return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
 def log_inventory_change(product_id, change_qty, reason, notes="", conn=None):
     close_after = False
@@ -528,9 +538,9 @@ if st.session_state.role == "vendor":
         logout()
 
 if st.session_state.role == "system_manager":
-    pages = ["All Locations", "Add Location", "All Vendors", "Dashboard", "Reports", "Settings"]
+    pages = ["Dashboard", "All Locations", "Add Location", "All Vendors", "Categories", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
-    pages = ["Location Dashboard", "Location Information", "Vendors", "All Inventory", "Checkout / POS", "Settlements & Payments", "Reports"]
+    pages = ["Location Dashboard", "Location Information", "Vendors", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "vendor":
     pages = ["My Inventory", "Add / Edit Products", "Deliver to Location", "My Sales Report"]
 else:
@@ -635,7 +645,7 @@ if st.session_state.role == "system_manager":
 
     elif page == "Add Location":
         st.header("Add New Location")
-        with st.form("add_loc"):
+        with st.form("add_loc", clear_on_submit=True):
             name = st.text_input("Location Name*")
             address = st.text_area("Address")
             phone = st.text_input("Phone")
@@ -677,6 +687,48 @@ if st.session_state.role == "system_manager":
         c1.metric("Locations", n_loc)
         c2.metric("Vendors", n_ven)
         c3.metric("Products", n_prod)
+        
+        st.markdown("---")
+        st.subheader("Quick Start")
+        st.markdown("""
+        1. **Add Location** — create a market location and set its admin PIN  
+        2. **Categories** — add product categories (Flour, Produce, Meat, etc.)  
+        3. **All Vendors** — create vendors or link existing ones  
+        4. Location Admins and Vendors can then log in and manage inventory and sales
+        """)
+        if n_loc == 0:
+            st.info("Start by adding your first location.")
+
+    elif page == "Categories":
+        st.header("Product Categories")
+        st.write("Create categories that vendors can select when adding products.")
+        
+        with st.form("add_cat", clear_on_submit=True):
+            new_cat = st.text_input("New Category Name")
+            if st.form_submit_button("Add Category") and new_cat:
+                try:
+                    conn = get_conn()
+                    conn.execute("INSERT INTO categories (name) VALUES (?)", (new_cat.strip(),))
+                    conn.commit()
+                    conn.close()
+                    st.success(f"Category '{new_cat}' added.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not add category: {e}")
+        
+        cats = read_sql("SELECT id, name FROM categories ORDER BY name", get_conn())
+        if cats.empty:
+            st.info("No categories yet. Add one above.")
+        else:
+            st.dataframe(cats, use_container_width=True)
+            sel = st.selectbox("Delete Category", cats["name"].tolist())
+            if st.button("Delete Selected Category"):
+                conn = get_conn()
+                conn.execute("DELETE FROM categories WHERE name=?", (sel,))
+                conn.commit()
+                conn.close()
+                st.success("Deleted")
+                st.rerun()
 
     elif page == "Reports":
         st.header("System Reports")
@@ -797,7 +849,7 @@ elif st.session_state.role == "location_admin":
         with tab1:
             mode = st.radio("Add", ["New Vendor", "Existing Vendor from any location"])
             if mode == "New Vendor":
-                with st.form("new_v"):
+                with st.form("new_v", clear_on_submit=True):
                     name = st.text_input("Vendor / Business Name*")
                     company_name = st.text_input("Company Name")
                     contact_name = st.text_input("Contact Person")
@@ -1333,27 +1385,30 @@ elif st.session_state.role == "vendor":
         st.header(f"{vname} — Add / Edit Products")
         
         st.subheader("Add New Product")
-        st.caption("Products are created here. Inventory quantities are set at each location.")
-        name = st.text_input("Product Name")
-        price = st.number_input("Price", min_value=0.01, value=5.0, step=0.25)
-        category = st.text_input("Category")
-        
-        if st.button("Add Product", type="primary"):
-            if name:
-                bc = generate_barcode()
-                try:
-                    conn = get_conn()
-                    c = conn.cursor()
-                    c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category) VALUES (?,?,?,?,?,?)",
-                              (vid, name, price, bc, 0, category or None))
-                    conn.commit()
-                    conn.close()
-                    st.success(f"Added {name} — Barcode: {bc}")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Error adding product: {e}")
-            else:
-                st.warning("Please enter a product name.")
+        st.caption("Products are created here. Inventory quantities are set at each location. Categories are managed by the System Manager.")
+        with st.form("add_product", clear_on_submit=True):
+            name = st.text_input("Product Name")
+            price = st.number_input("Price", min_value=0.01, value=5.0, step=0.25)
+            cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
+            cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
+            category = st.selectbox("Category", cat_options)
+            
+            if st.form_submit_button("Add Product", type="primary"):
+                if name:
+                    bc = generate_barcode()
+                    try:
+                        conn = get_conn()
+                        c = conn.cursor()
+                        c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category) VALUES (?,?,?,?,?,?)",
+                                  (vid, name, price, bc, 0, category or None))
+                        conn.commit()
+                        conn.close()
+                        st.success(f"Added {name} — Barcode: {bc}")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Error adding product: {e}")
+                else:
+                    st.warning("Please enter a product name.")
         
         st.markdown("---")
         st.subheader("Import Products from Excel")
@@ -1418,7 +1473,10 @@ elif st.session_state.role == "vendor":
             for _, row in prods.iterrows():
                 with st.expander(f"{row['name']} — ${row['price']:.2f}"):
                     new_price = st.number_input("Price", value=float(row['price']), min_value=0.01, key=f"p_{row['id']}")
-                    new_cat = st.text_input("Category", value=row['category'] or "", key=f"c_{row['id']}")
+                    cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
+                    cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
+                    current = row['category'] if row['category'] in cat_options else ""
+                    new_cat = st.selectbox("Category", cat_options, index=cat_options.index(current) if current else 0, key=f"c_{row['id']}")
                     adj = st.number_input("Adjust Inventory (+/-)", value=0, step=1, key=f"a_{row['id']}")
                     col1, col2 = st.columns(2)
                     with col1:
@@ -1573,13 +1631,24 @@ elif st.session_state.role == "customer":
             except Exception as e:
                 st.error(f"Could not confirm payment: {e}")
     
-    st.header("Farm Fresh Montana — Checkout")
-    st.markdown("Scan or type product barcodes to add items to your order.")
+    st.header("Checkout")
+    loc_name = st.session_state.get("location_name", "")
+    if loc_name:
+        st.subheader(loc_name)
+    st.caption("Scan a barcode or type it below to add items.")
     
     if "cart" not in st.session_state:
         st.session_state.cart = []
     
-    barcode_input = st.text_input("Scan or type barcode", key="cust_barcode")
+    col_scan, col_clear = st.columns([3, 1])
+    with col_scan:
+        barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
+    with col_clear:
+        st.write("")
+        st.write("")
+        if st.button("Clear Scan", use_container_width=True):
+            st.session_state.cust_barcode = ""
+            st.rerun()
     if barcode_input:
         loc_id = st.session_state.get("location_id")
         if not loc_id:
@@ -1612,9 +1681,19 @@ elif st.session_state.role == "customer":
                 st.error("Not found or out of stock at this location")
     
     if st.session_state.cart:
+        st.markdown("---")
+        st.subheader("Your Order")
         cart_df = pd.DataFrame(st.session_state.cart)
         cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
-        st.dataframe(cart_df[["vendor_name","name","qty","price","line_total"]], use_container_width=True)
+        
+        # Group by vendor for cleaner display
+        for vendor in cart_df["vendor_name"].unique():
+            st.markdown(f"**{vendor}**")
+            vdf = cart_df[cart_df.vendor_name == vendor]
+            st.dataframe(vdf[["name","qty","price","line_total"]].rename(columns={
+                "name": "Item", "qty": "Qty", "price": "Price", "line_total": "Total"
+            }), use_container_width=True, hide_index=True)
+        
         total = cart_df["line_total"].sum()
         st.metric("Total Due", f"${total:.2f}")
         
