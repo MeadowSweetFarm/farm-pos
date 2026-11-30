@@ -115,6 +115,7 @@ def init_db():
             contact TEXT,
             pin TEXT DEFAULT '1234',
             stripe_account_id TEXT,
+            website TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
@@ -202,6 +203,7 @@ def init_db():
             contact TEXT,
             pin TEXT DEFAULT '1234',
             stripe_account_id TEXT,
+            website TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
@@ -265,6 +267,12 @@ def init_db():
     conn.commit()
     conn.close()
 
+def phone_link(phone):
+    if not phone:
+        return ""
+    clean = ''.join(c for c in str(phone) if c.isdigit() or c == '+')
+    return f'<a href="tel:{clean}">{phone}</a>'
+
 def generate_barcode():
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
@@ -318,6 +326,15 @@ init_db()
 
 st.set_page_config(page_title="Farm Fresh Montana", layout="wide", initial_sidebar_state="expanded")
 
+# Open Graph tags so shared links show Farm Fresh Montana instead of Streamlit
+st.markdown("""
+<meta property="og:title" content="Farm Fresh Montana" />
+<meta property="og:description" content="Local Farms. Real Food. Strong Communities. Shop fresh local products from Montana farms and ranches." />
+<meta property="og:url" content="https://www.farmfreshmt.com" />
+<meta property="og:type" content="website" />
+<meta name="description" content="Local Farms. Real Food. Strong Communities. Shop fresh local products from Montana farms and ranches." />
+""", unsafe_allow_html=True)
+
 # Minimal CSS so content is always visible
 st.markdown("""
 <style>
@@ -353,8 +370,8 @@ if "location_id" in query_params and st.session_state.role is None:
             st.header(l["name"])
             if l.get("website"):
                 st.markdown(f"**Website:** [{l['website']}]({l['website']})")
-            st.markdown(f"**Address:** {l.get('address') or 'Not listed'}")
-            st.markdown(f"**Phone:** {l.get('phone') or 'Not listed'}")
+            st.markdown(f"**Address:** [{l.get('address') or 'Not listed'}](https://maps.google.com/?q={l.get('address','').replace(' ', '+')})", unsafe_allow_html=True)
+            st.markdown(f"**Phone:** {phone_link(l.get('phone')) or 'Not listed'}", unsafe_allow_html=True)
             st.markdown(f"**Email:** {l.get('email') or 'Not listed'}")
             if st.button("← Back to Home"):
                 st.query_params.clear()
@@ -408,6 +425,46 @@ if st.session_state.role is None:
             st.image("hero_illustration.jpg", use_container_width=True)
         except:
             pass
+    
+    st.markdown("---")
+    st.markdown('<div class="section-title">Search Products</div>', unsafe_allow_html=True)
+    
+    cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
+    cat_options = ["All Categories"] + (cats["name"].tolist() if not cats.empty else [])
+    col_cat, col_search = st.columns([1, 2])
+    with col_cat:
+        sel_cat = st.selectbox("Category", cat_options)
+    with col_search:
+        prod_search = st.text_input("Product name", placeholder="Search product name")
+    
+    if st.button("Search Products"):
+        query = """
+            SELECT DISTINCT p.name as Product, v.name as Vendor, v.website as VendorWebsite,
+                   l.name as Location, l.id as location_id, l.address as Address
+            FROM products p
+            JOIN vendors v ON p.vendor_id = v.id
+            JOIN location_vendors lv ON lv.vendor_id = v.id
+            JOIN locations l ON lv.location_id = l.id
+            LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = l.id
+            WHERE COALESCE(li.inventory, 0) > 0
+        """
+        params = []
+        if sel_cat != "All Categories":
+            query += " AND p.category = ?"
+            params.append(sel_cat)
+        if prod_search:
+            query += " AND p.name ILIKE ?"
+            params.append(f"%{prod_search}%")
+        query += " ORDER BY p.name, l.name"
+        
+        results = read_sql(query, get_conn(), params=params if params else None)
+        if results.empty:
+            st.info("No products found matching your search.")
+        else:
+            for _, r in results.iterrows():
+                loc_link = f"[{r['Location']}](?location_id={r['location_id']})"
+                web = f" · [Website]({r['VendorWebsite']})" if r.get("VendorWebsite") else ""
+                st.markdown(f"**{r['Product']}** — {r['Vendor']}{web}<br>{loc_link}", unsafe_allow_html=True)
     
     st.markdown("---")
     st.markdown('<div class="section-title">Find a Market Location</div>', unsafe_allow_html=True)
@@ -854,15 +911,16 @@ elif st.session_state.role == "location_admin":
                     company_name = st.text_input("Company Name")
                     contact_name = st.text_input("Contact Person")
                     phone = st.text_input("Phone")
+                    website = st.text_input("Website")
                     address = st.text_area("Address")
                     fee = st.number_input("Marketing Fee %", 0.0, 50.0, 10.0)
                     pin = st.text_input("Vendor PIN", value="1234")
                     if st.form_submit_button("Create & Add") and name:
                         conn = get_conn()
                         c = conn.cursor()
-                        c.execute("""INSERT INTO vendors (name, company_name, contact_name, phone, address, fee_percent, pin)
-                                     VALUES (?,?,?,?,?,?,?)""",
-                                  (name, company_name, contact_name, phone, address, fee, pin))
+                        c.execute("""INSERT INTO vendors (name, company_name, contact_name, phone, address, fee_percent, pin, website)
+                                     VALUES (?,?,?,?,?,?,?,?)""",
+                                  (name, company_name, contact_name, phone, address, fee, pin, website or None))
                         vid = c.lastrowid
                         c.execute("INSERT INTO location_vendors (location_id, vendor_id, fee_percent, pin) VALUES (?,?,?,?)",
                                   (loc_id, vid, fee, pin))
@@ -1097,7 +1155,7 @@ elif st.session_state.role == "location_admin":
         d2 = st.date_input("To", date.today(), key="rep_to")
         
         sales = read_sql("""
-            SELECT datetime(s.sale_date) as DateTime, l.name as Location,
+            SELECT s.sale_date as DateTime, l.name as Location,
                    p.name as Product, v.name as Vendor, si.quantity as Qty,
                    si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
             FROM sale_items si
@@ -1552,8 +1610,8 @@ elif st.session_state.role == "vendor":
                             c.execute("""INSERT INTO location_inventory (location_id, product_id, inventory)
                                          VALUES (?, ?, ?)
                                          ON CONFLICT(location_id, product_id) DO UPDATE 
-                                         SET inventory = inventory + ?""",
-                                      (selected_loc_id, pid, qty, qty))
+                                         SET inventory = location_inventory.inventory + EXCLUDED.inventory""",
+                                      (selected_loc_id, pid, qty))
                             log_inventory_change(pid, qty, "Vendor delivery", f"Location: {sel_loc}")
                             updated += 1
                     conn.commit()
@@ -1569,7 +1627,7 @@ elif st.session_state.role == "vendor":
         d1 = st.date_input("From", date.today()-timedelta(days=30))
         d2 = st.date_input("To", date.today())
         sales = read_sql("""
-            SELECT datetime(s.sale_date) as DateTime, l.name as Location,
+            SELECT s.sale_date as DateTime, l.name as Location,
                    p.name as Product, si.quantity as Qty,
                    si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
             FROM sale_items si 
@@ -1640,15 +1698,7 @@ elif st.session_state.role == "customer":
     if "cart" not in st.session_state:
         st.session_state.cart = []
     
-    col_scan, col_clear = st.columns([3, 1])
-    with col_scan:
-        barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
-    with col_clear:
-        st.write("")
-        st.write("")
-        if st.button("Clear Scan", use_container_width=True):
-            st.session_state.cust_barcode = ""
-            st.rerun()
+    barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
     if barcode_input:
         loc_id = st.session_state.get("location_id")
         if not loc_id:
