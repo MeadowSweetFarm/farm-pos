@@ -41,12 +41,31 @@ else:
         DB_PATH = "market_pos.db"
         DB_MODE = "temporary (will reset on deploy)"
 
+class PGCursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+        self.lastrowid = None
+    def execute(self, sql, params=None):
+        if params is not None:
+            sql = sql.replace("?", "%s")
+        # Capture last insert id for Postgres
+        if "INSERT INTO" in sql.upper() and "RETURNING" not in sql.upper():
+            sql = sql.rstrip().rstrip(";") + " RETURNING id"
+        result = self._cursor.execute(sql, params)
+        if "RETURNING" in sql.upper():
+            row = self._cursor.fetchone()
+            if row:
+                self.lastrowid = row[0]
+        return result
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
 class PGConn:
     """Thin wrapper so existing ? placeholders work with psycopg2."""
     def __init__(self, conn):
         self._conn = conn
     def cursor(self):
-        return self._conn.cursor()
+        return PGCursor(self._conn.cursor())
     def execute(self, sql, params=None):
         if params is not None:
             sql = sql.replace("?", "%s")
@@ -266,7 +285,11 @@ def get_setting(key, default=""):
 
 def set_setting(key, value):
     conn = get_conn()
-    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, value))
+    if USE_POSTGRES:
+        conn.execute("""INSERT INTO settings (key, value) VALUES (%s, %s)
+                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""", (key, value))
+    else:
+        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, value))
     conn.commit()
     conn.close()
 
