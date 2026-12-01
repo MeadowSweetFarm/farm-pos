@@ -446,8 +446,8 @@ if st.session_state.role is None:
     
     if st.button("Search Products"):
         query = """
-            SELECT DISTINCT p.name as Product, v.name as Vendor,
-                   l.name as Location, l.id as location_id, l.address as Address
+            SELECT DISTINCT p.name as product, v.name as vendor,
+                   l.name as location, l.id as location_id, l.address as address
             FROM products p
             JOIN vendors v ON p.vendor_id = v.id
             JOIN location_vendors lv ON lv.vendor_id = v.id
@@ -469,8 +469,12 @@ if st.session_state.role is None:
             st.info("No products found matching your search.")
         else:
             for _, r in results.iterrows():
-                loc_link = f"[{r['Location']}](?location_id={r['location_id']})"
-                st.markdown(f"**{r['Product']}** — {r['Vendor']}<br>{loc_link}", unsafe_allow_html=True)
+                loc_name = r.get("Location") or r.get("location") or ""
+                loc_id = r.get("location_id") or r.get("Location_id") or 0
+                vendor = r.get("Vendor") or r.get("vendor") or ""
+                product = r.get("Product") or r.get("product") or ""
+                loc_link = f"[{loc_name}](?location_id={loc_id})"
+                st.markdown(f"**{product}** — {vendor}<br>{loc_link}", unsafe_allow_html=True)
     
     st.markdown("---")
     st.markdown('<div class="section-title">Find a Market Location</div>', unsafe_allow_html=True)
@@ -737,7 +741,7 @@ if st.session_state.role == "system_manager":
     elif page == "All Vendors":
         st.header("All Vendors (System-wide)")
         vendors = read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
-                                 fee_percent, pin, stripe_account_id, website FROM vendors""", get_conn())
+                                 fee_percent, pin, stripe_account_id FROM vendors""", get_conn())
         if vendors.empty:
             st.info("No vendors yet.")
         else:
@@ -759,9 +763,9 @@ if st.session_state.role == "system_manager":
                 if st.form_submit_button("Save Changes", type="primary"):
                     conn = get_conn()
                     conn.execute("""UPDATE vendors SET name=?, company_name=?, contact_name=?, phone=?, 
-                                    address=?, website=?, fee_percent=?, pin=?, stripe_account_id=? WHERE id=?""",
+                                    address=?, fee_percent=?, pin=?, stripe_account_id=? WHERE id=?""",
                                  (new_name, new_company, new_contact_name, new_phone, new_address, 
-                                  new_website or None, new_fee, new_pin, new_stripe or None, int(row.id)))
+                                  new_fee, new_pin, new_stripe or None, int(row.id)))
                     conn.commit()
                     conn.close()
                     st.success("Vendor updated.")
