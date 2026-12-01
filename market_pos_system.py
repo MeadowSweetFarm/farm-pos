@@ -385,7 +385,9 @@ if "location_id" in query_params and st.session_state.role is None:
             st.header(l["name"])
             if l.get("website"):
                 st.markdown(f"**Website:** [{l['website']}]({l['website']})")
-            st.markdown(f"**Address:** [{l.get('address') or 'Not listed'}](https://maps.google.com/?q={l.get('address','').replace(' ', '+')})", unsafe_allow_html=True)
+            addr = l.get('address') or 'Not listed'
+            maps_url = "https://maps.google.com/?q=" + addr.replace(' ', '+').replace(',', '%2C')
+            st.markdown(f"**Address:** <a href=\"{maps_url}\" target=\"_blank\">{addr}</a>", unsafe_allow_html=True)
             st.markdown(f"**Phone:** {phone_link(l.get('phone')) or 'Not listed'}", unsafe_allow_html=True)
             st.markdown(f"**Email:** {l.get('email') or 'Not listed'}")
             if st.button("← Back to Home"):
@@ -474,7 +476,7 @@ if st.session_state.role is None:
                 loc_id = r.get("location_id") or r.get("Location_id") or 0
                 vendor = r.get("Vendor") or r.get("vendor") or ""
                 product = r.get("Product") or r.get("product") or ""
-                loc_link = f"[{loc_name}](?location_id={loc_id})"
+                loc_link = f'<a href="?location_id={loc_id}">{loc_name}</a>'
                 st.markdown(f"**{product}** — {vendor}<br>{loc_link}", unsafe_allow_html=True)
     
     st.markdown("---")
@@ -501,7 +503,7 @@ if st.session_state.role is None:
         for _, loc in filtered.iterrows():
             website_link = f" · [Website]({loc['website']})" if loc.get("website") else ""
             st.markdown(f"""
-            **📍 [{loc['name']}](?location_id={loc['id']})**{website_link}  
+            **📍 <a href="?location_id={loc['id']}">{loc['name']}</a>**{website_link}  
             {loc['address'] or 'Address not listed'} · {loc['phone'] or ''}
             """)
     
