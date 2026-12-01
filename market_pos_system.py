@@ -522,7 +522,7 @@ if st.session_state.role is None:
     search_term = st.text_input("Search by ZIP code or city", placeholder="Enter ZIP code or city name", label_visibility="collapsed")
     
     # Load locations
-    locations_df = read_sql("SELECT id, name, address, phone, email, website, schedule FROM locations", get_conn())
+    locations_df = read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
     
     if search_term:
         search_lower = search_term.lower()
@@ -539,7 +539,7 @@ if st.session_state.role is None:
     else:
         for _, loc in filtered.iterrows():
             website_link = f' · <a href="{loc["website"]}" target="_blank">Website</a>' if loc.get("website") else ""
-            status = is_open_now(loc.get("schedule"))
+            status = is_open_now(loc.get("schedule")) if "schedule" in loc.index else None
             status_html = ""
             if status is True:
                 status_html = ' <span style="color:green; font-weight:bold;">● Open</span>'
