@@ -525,9 +525,9 @@ if st.session_state.role is None:
                         oid = c.lastrowid
                         for pid, qty in qtys.items():
                             if qty > 0:
-                                price = prods[prods.id == pid].iloc[0].price
+                                price = float(prods[prods.id == pid].iloc[0].price)
                                 c.execute("""INSERT INTO predelivery_items (order_id, product_id, quantity, unit_price)
-                                             VALUES (?,?,?,?)""", (oid, pid, qty, price))
+                                             VALUES (?,?,?,?)""", (int(oid), int(pid), int(qty), price))
                         conn.commit()
                         conn.close()
                         st.success(f"Request submitted! Order number: {order_num}")
