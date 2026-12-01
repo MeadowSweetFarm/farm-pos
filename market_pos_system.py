@@ -317,6 +317,7 @@ try:
     conn.execute("ALTER TABLE sales ADD COLUMN location_id INTEGER")
     conn.execute("ALTER TABLE inventory_log ADD COLUMN location_id INTEGER")
     conn.execute("ALTER TABLE locations ADD COLUMN website TEXT")
+    conn.execute("ALTER TABLE vendors ADD COLUMN website TEXT")
     conn.commit()
     conn.close()
 except:
@@ -1447,6 +1448,7 @@ elif st.session_state.role == "vendor":
         with st.form("add_product", clear_on_submit=True):
             name = st.text_input("Product Name")
             price = st.number_input("Price", min_value=0.01, value=5.0, step=0.25)
+            initial_inv = st.number_input("Initial Vendor Inventory", min_value=0, value=0, step=1, help="This is your stock. You must have inventory here before you can deliver to a location.")
             cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
             cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
             category = st.selectbox("Category", cat_options)
@@ -1458,7 +1460,7 @@ elif st.session_state.role == "vendor":
                         conn = get_conn()
                         c = conn.cursor()
                         c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category) VALUES (?,?,?,?,?,?)",
-                                  (vid, name, price, bc, 0, category or None))
+                                  (vid, name, price, bc, initial_inv, category or None))
                         conn.commit()
                         conn.close()
                         st.success(f"Added {name} — Barcode: {bc}")
@@ -1577,7 +1579,7 @@ elif st.session_state.role == "vendor":
             selected_loc_id = int(loc_row.id)
             
             prods = read_sql("""
-                SELECT p.id, p.name, p.price, p.barcode,
+                SELECT p.id, p.name, p.price, p.barcode, p.inventory as vendor_qty,
                        COALESCE(li.inventory, 0) as current_qty
                 FROM products p
                 LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
@@ -1589,37 +1591,53 @@ elif st.session_state.role == "vendor":
                 st.info("You have no products yet. Add products first.")
             else:
                 st.subheader(f"Delivery to {sel_loc}")
+                st.caption("You can only deliver up to the quantity in your vendor inventory. Delivery reduces your vendor stock and adds it to the location.")
                 deliveries = {}
                 for _, row in prods.iterrows():
-                    col1, col2, col3 = st.columns([3, 1, 1])
+                    col1, col2, col3, col4 = st.columns([3, 1, 1, 1])
                     with col1:
                         st.write(f"**{row['name']}**")
                     with col2:
-                        st.write(f"Current: {int(row['current_qty'])}")
+                        st.write(f"Vendor: {int(row['vendor_qty'] or 0)}")
                     with col3:
+                        st.write(f"At location: {int(row['current_qty'])}")
+                    with col4:
+                        max_del = int(row['vendor_qty'] or 0)
                         deliveries[row['id']] = st.number_input(
-                            "Deliver", min_value=0, value=0, step=1, key=f"del_{row['id']}"
+                            "Deliver", min_value=0, max_value=max_del, value=0, step=1, key=f"del_{row['id']}"
                         )
                 
                 if st.button("Save Delivery", type="primary"):
                     conn = get_conn()
                     c = conn.cursor()
                     updated = 0
+                    errors = []
                     for pid, qty in deliveries.items():
                         if qty > 0:
+                            # Check vendor inventory
+                            vqty = read_sql("SELECT inventory FROM products WHERE id=?", conn, params=(pid,)).iloc[0,0] or 0
+                            if qty > vqty:
+                                errors.append(f"Not enough vendor stock for product ID {pid}")
+                                continue
+                            # Reduce vendor inventory
+                            c.execute("UPDATE products SET inventory = inventory - ? WHERE id=?", (qty, pid))
+                            # Add to location
                             c.execute("""INSERT INTO location_inventory (location_id, product_id, inventory)
                                          VALUES (?, ?, ?)
                                          ON CONFLICT(location_id, product_id) DO UPDATE 
                                          SET inventory = location_inventory.inventory + EXCLUDED.inventory""",
                                       (selected_loc_id, pid, qty))
-                            log_inventory_change(pid, qty, "Vendor delivery", f"Location: {sel_loc}")
+                            log_inventory_change(pid, -qty, "Delivery to location", f"Location: {sel_loc}", conn)
                             updated += 1
                     conn.commit()
                     conn.close()
+                    if errors:
+                        for e in errors:
+                            st.error(e)
                     if updated:
-                        st.success(f"Delivery saved — {updated} product(s) updated at {sel_loc}.")
+                        st.success(f"Delivery saved — {updated} product(s) moved to {sel_loc}.")
                         st.rerun()
-                    else:
+                    elif not errors:
                         st.warning("Enter a quantity greater than 0 for at least one product.")
 
     elif page == "My Sales Report":
