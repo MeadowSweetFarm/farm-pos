@@ -314,10 +314,16 @@ def set_setting(key, value):
 # Ensure columns / tables exist for upgrades
 try:
     conn = get_conn()
-    conn.execute("ALTER TABLE sales ADD COLUMN location_id INTEGER")
-    conn.execute("ALTER TABLE inventory_log ADD COLUMN location_id INTEGER")
-    conn.execute("ALTER TABLE locations ADD COLUMN website TEXT")
-    conn.execute("ALTER TABLE vendors ADD COLUMN website TEXT")
+    for stmt in [
+        "ALTER TABLE sales ADD COLUMN location_id INTEGER",
+        "ALTER TABLE inventory_log ADD COLUMN location_id INTEGER",
+        "ALTER TABLE locations ADD COLUMN website TEXT",
+        "ALTER TABLE vendors ADD COLUMN website TEXT",
+    ]:
+        try:
+            conn.execute(stmt)
+        except:
+            pass
     conn.commit()
     conn.close()
 except:
@@ -440,7 +446,7 @@ if st.session_state.role is None:
     
     if st.button("Search Products"):
         query = """
-            SELECT DISTINCT p.name as Product, v.name as Vendor, v.website as VendorWebsite,
+            SELECT DISTINCT p.name as Product, v.name as Vendor,
                    l.name as Location, l.id as location_id, l.address as Address
             FROM products p
             JOIN vendors v ON p.vendor_id = v.id
@@ -464,8 +470,7 @@ if st.session_state.role is None:
         else:
             for _, r in results.iterrows():
                 loc_link = f"[{r['Location']}](?location_id={r['location_id']})"
-                web = f" · [Website]({r['VendorWebsite']})" if r.get("VendorWebsite") else ""
-                st.markdown(f"**{r['Product']}** — {r['Vendor']}{web}<br>{loc_link}", unsafe_allow_html=True)
+                st.markdown(f"**{r['Product']}** — {r['Vendor']}<br>{loc_link}", unsafe_allow_html=True)
     
     st.markdown("---")
     st.markdown('<div class="section-title">Find a Market Location</div>', unsafe_allow_html=True)
@@ -731,8 +736,36 @@ if st.session_state.role == "system_manager":
 
     elif page == "All Vendors":
         st.header("All Vendors (System-wide)")
-        vendors = read_sql("SELECT id, name, company_name, contact_name, phone FROM vendors", get_conn())
-        st.dataframe(vendors, use_container_width=True)
+        vendors = read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
+                                 fee_percent, pin, stripe_account_id, website FROM vendors""", get_conn())
+        if vendors.empty:
+            st.info("No vendors yet.")
+        else:
+            st.dataframe(vendors[["name","company_name","contact_name","phone","fee_percent"]], use_container_width=True)
+            st.markdown("---")
+            st.subheader("Edit Vendor")
+            sel = st.selectbox("Select Vendor to Edit", vendors["name"].tolist())
+            row = vendors[vendors.name==sel].iloc[0]
+            with st.form("edit_vendor_form"):
+                new_name = st.text_input("Vendor / Business Name", value=row.name)
+                new_company = st.text_input("Company Name", value=row.company_name or "")
+                new_contact_name = st.text_input("Contact Person", value=row.contact_name or "")
+                new_phone = st.text_input("Phone", value=row.phone or "")
+                new_address = st.text_area("Address", value=row.address or "")
+                new_website = st.text_input("Website", value=row.website or "" if "website" in row else "")
+                new_fee = st.number_input("Fee %", value=float(row.fee_percent or 10))
+                new_pin = st.text_input("PIN", value=row.pin or "1234")
+                new_stripe = st.text_input("Stripe Account ID", value=row.stripe_account_id or "")
+                if st.form_submit_button("Save Changes", type="primary"):
+                    conn = get_conn()
+                    conn.execute("""UPDATE vendors SET name=?, company_name=?, contact_name=?, phone=?, 
+                                    address=?, website=?, fee_percent=?, pin=?, stripe_account_id=? WHERE id=?""",
+                                 (new_name, new_company, new_contact_name, new_phone, new_address, 
+                                  new_website or None, new_fee, new_pin, new_stripe or None, int(row.id)))
+                    conn.commit()
+                    conn.close()
+                    st.success("Vendor updated.")
+                    st.rerun()
 
     elif page == "Dashboard":
         st.header("System Dashboard")
