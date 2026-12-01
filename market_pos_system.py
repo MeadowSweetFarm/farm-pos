@@ -103,6 +103,7 @@ def init_db():
             admin_pin TEXT DEFAULT '1234',
             website TEXT,
             schedule TEXT,
+            location_fee_percent REAL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS vendors (
@@ -118,6 +119,7 @@ def init_db():
             stripe_account_id TEXT,
             website TEXT,
             schedule TEXT,
+            location_fee_percent REAL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
@@ -170,6 +172,31 @@ def init_db():
             unit_price REAL,
             line_total REAL
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS predelivery_orders (
+            id SERIAL PRIMARY KEY,
+            order_number TEXT UNIQUE,
+            vendor_id INTEGER,
+            location_id INTEGER,
+            customer_email TEXT,
+            customer_name TEXT,
+            requested_pickup_date DATE,
+            confirmed_pickup_date DATE,
+            status TEXT DEFAULT 'Requested',
+            location_fee_percent REAL DEFAULT 0,
+            total REAL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            vendor_reviewed_at TIMESTAMP,
+            customer_approved_at TIMESTAMP,
+            expires_at TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS predelivery_items (
+            id SERIAL PRIMARY KEY,
+            order_id INTEGER,
+            product_id INTEGER,
+            quantity INTEGER,
+            unit_price REAL,
+            reserved INTEGER DEFAULT 0
+        )''')
         c.execute('''CREATE TABLE IF NOT EXISTS settings (
             key TEXT PRIMARY KEY,
             value TEXT
@@ -193,6 +220,7 @@ def init_db():
             admin_pin TEXT DEFAULT '1234',
             website TEXT,
             schedule TEXT,
+            location_fee_percent REAL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS vendors (
@@ -208,6 +236,7 @@ def init_db():
             stripe_account_id TEXT,
             website TEXT,
             schedule TEXT,
+            location_fee_percent REAL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
@@ -340,6 +369,8 @@ try:
         "ALTER TABLE inventory_log ADD COLUMN location_id INTEGER",
         "ALTER TABLE locations ADD COLUMN website TEXT",
         "ALTER TABLE vendors ADD COLUMN website TEXT",
+        "ALTER TABLE locations ADD COLUMN schedule TEXT",
+        "ALTER TABLE locations ADD COLUMN location_fee_percent REAL DEFAULT 0",
     ]:
         try:
             conn.execute(stmt)
@@ -444,6 +475,71 @@ def logout():
     st.rerun()
 
 if st.session_state.role is None:
+    if st.session_state.get("predelivery_mode"):
+        st.header("Request Predelivery Order")
+        st.write("Select a vendor and location, choose products, and request a pickup date.")
+        vendors = read_sql("SELECT id, name FROM vendors ORDER BY name", get_conn())
+        if vendors.empty:
+            st.info("No vendors available yet.")
+        else:
+            sel_v = st.selectbox("Vendor", vendors["name"].tolist())
+            vrow = vendors[vendors.name == sel_v].iloc[0]
+            locs = read_sql("""
+                SELECT l.id, l.name FROM locations l
+                JOIN location_vendors lv ON lv.location_id = l.id
+                WHERE lv.vendor_id = ?
+            """, get_conn(), params=(int(vrow.id),))
+            if locs.empty:
+                st.info("This vendor is not linked to any locations.")
+            else:
+                sel_l = st.selectbox("Location", locs["name"].tolist())
+                lrow = locs[locs.name == sel_l].iloc[0]
+                prods = read_sql("""
+                    SELECT p.id, p.name, p.price, COALESCE(li.inventory, 0) as on_hand
+                    FROM products p
+                    LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
+                    WHERE p.vendor_id = ?
+                """, get_conn(), params=(int(lrow.id), int(vrow.id)))
+                if prods.empty:
+                    st.info("No products for this vendor at the location.")
+                else:
+                    st.subheader("Products")
+                    qtys = {}
+                    for _, p in prods.iterrows():
+                        avail = int(p.on_hand)
+                        qtys[p.id] = st.number_input(f"{p['name']} (${p.price:.2f}) — Available: {avail}", 
+                                                     min_value=0, max_value=avail, value=0, key=f"pre_{p.id}")
+                    pickup = st.date_input("Requested Pickup Date", min_value=date.today())
+                    cust_name = st.text_input("Your Name")
+                    cust_email = st.text_input("Your Email")
+                    if st.button("Submit Request", type="primary") and cust_email and any(qtys.values()):
+                        import uuid
+                        order_num = "PRE-" + uuid.uuid4().hex[:8].upper()
+                        conn = get_conn()
+                        c = conn.cursor()
+                        c.execute("""INSERT INTO predelivery_orders 
+                            (order_number, vendor_id, location_id, customer_email, customer_name, 
+                             requested_pickup_date, status) VALUES (?,?,?,?,?,?,?)""",
+                            (order_num, int(vrow.id), int(lrow.id), cust_email, cust_name, 
+                             pickup.isoformat(), "Requested"))
+                        oid = c.lastrowid
+                        for pid, qty in qtys.items():
+                            if qty > 0:
+                                price = prods[prods.id == pid].iloc[0].price
+                                c.execute("""INSERT INTO predelivery_items (order_id, product_id, quantity, unit_price)
+                                             VALUES (?,?,?,?)""", (oid, pid, qty, price))
+                        conn.commit()
+                        conn.close()
+                        st.success(f"Request submitted! Order number: {order_num}")
+                        st.info("The vendor will review and email you a confirmation link. You have 24 hours to approve.")
+                        if st.button("Done"):
+                            st.session_state.predelivery_mode = False
+                            st.rerun()
+        if st.button("← Back"):
+            st.session_state.predelivery_mode = False
+            st.rerun()
+        st.stop()
+
     # Professional landing page matching the design concept
     st.markdown("""
     <style>
@@ -567,6 +663,10 @@ if st.session_state.role is None:
     st.markdown("---")
     st.markdown('<div class="section-title">Quick Access</div>', unsafe_allow_html=True)
     
+    if st.button("Request Predelivery Order", use_container_width=True, type="primary"):
+        st.session_state.predelivery_mode = True
+        st.rerun()
+    
     q1, q2, q3, q4 = st.columns(4)
     with q1:
         if st.button("System Manager\nStaff Access", use_container_width=True):
@@ -669,7 +769,7 @@ if st.session_state.role == "system_manager":
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Vendors", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "vendor":
-    pages = ["My Inventory", "Add / Edit Products", "Deliver to Location", "My Sales Report"]
+    pages = ["My Inventory", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report"]
 else:
     pages = ["Checkout"]
 
@@ -1777,6 +1877,42 @@ elif st.session_state.role == "vendor":
                         st.rerun()
                     elif not errors:
                         st.warning("Enter a quantity greater than 0 for at least one product.")
+
+    elif page == "Predelivery Orders":
+        st.header(f"{vname} — Predelivery Orders")
+        orders = read_sql("""
+            SELECT id, order_number, customer_name, customer_email, requested_pickup_date, 
+                   confirmed_pickup_date, status, total
+            FROM predelivery_orders WHERE vendor_id = ? ORDER BY created_at DESC
+        """, get_conn(), params=(vid,))
+        if orders.empty:
+            st.info("No predelivery requests yet.")
+        else:
+            st.dataframe(orders, use_container_width=True)
+            sel = st.selectbox("Review Order", orders["order_number"].tolist())
+            orow = orders[orders.order_number == sel].iloc[0]
+            items = read_sql("""
+                SELECT pi.id, p.name, pi.quantity, pi.unit_price
+                FROM predelivery_items pi JOIN products p ON pi.product_id = p.id
+                WHERE pi.order_id = ?
+            """, get_conn(), params=(int(orow.id),))
+            st.subheader(f"Order {sel}")
+            st.write(f"Customer: {orow.customer_name} ({orow.customer_email})")
+            st.write(f"Requested pickup: {orow.requested_pickup_date}")
+            st.write(f"Status: {orow.status}")
+            if not items.empty:
+                st.dataframe(items, use_container_width=True)
+            if orow.status == "Requested":
+                new_date = st.date_input("Confirmed Pickup Date", value=date.fromisoformat(orow.requested_pickup_date))
+                if st.button("Confirm & Send to Customer"):
+                    conn = get_conn()
+                    conn.execute("""UPDATE predelivery_orders SET status='Vendor Reviewed', 
+                                    confirmed_pickup_date=?, vendor_reviewed_at=CURRENT_TIMESTAMP WHERE id=?""",
+                                 (new_date.isoformat(), int(orow.id)))
+                    conn.commit()
+                    conn.close()
+                    st.success("Order updated. Customer will receive an approval link (email integration next).")
+                    st.rerun()
 
     elif page == "My Sales Report":
         st.header(f"{vname} — Sales")
