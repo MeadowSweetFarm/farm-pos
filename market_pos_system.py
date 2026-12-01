@@ -495,19 +495,18 @@ if st.session_state.role is None:
                 sel_l = st.selectbox("Location", locs["name"].tolist())
                 lrow = locs[locs.name == sel_l].iloc[0]
                 prods = read_sql("""
-                    SELECT p.id, p.name, p.price, COALESCE(li.inventory, 0) as on_hand
+                    SELECT p.id, p.name, p.price, COALESCE(p.inventory, 0) as vendor_stock
                     FROM products p
-                    LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
                     WHERE p.vendor_id = ?
-                """, get_conn(), params=(int(lrow.id), int(vrow.id)))
+                """, get_conn(), params=(int(vrow.id),))
                 if prods.empty:
                     st.info("No products for this vendor at the location.")
                 else:
                     st.subheader("Products")
                     qtys = {}
                     for _, p in prods.iterrows():
-                        avail = int(p.on_hand)
-                        qtys[p.id] = st.number_input(f"{p['name']} (${p.price:.2f}) — Available: {avail}", 
+                        avail = int(p.vendor_stock)
+                        qtys[p.id] = st.number_input(f"{p['name']} (${p.price:.2f}) — Vendor Inventory: {avail}", 
                                                      min_value=0, max_value=avail, value=0, key=f"pre_{p.id}")
                     pickup = st.date_input("Requested Pickup Date", min_value=date.today())
                     cust_name = st.text_input("Your Name")
@@ -1903,15 +1902,22 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if orow.status == "Requested":
-                new_date = st.date_input("Confirmed Pickup Date", value=date.fromisoformat(orow.requested_pickup_date))
-                if st.button("Confirm & Send to Customer"):
+                pickup_val = orow.requested_pickup_date
+                if isinstance(pickup_val, str):
+                    pickup_val = date.fromisoformat(pickup_val)
+                new_date = st.date_input("Confirmed Pickup Date", value=pickup_val)
+                if st.button("Confirm & Notify"):
                     conn = get_conn()
                     conn.execute("""UPDATE predelivery_orders SET status='Vendor Reviewed', 
                                     confirmed_pickup_date=?, vendor_reviewed_at=CURRENT_TIMESTAMP WHERE id=?""",
                                  (new_date.isoformat(), int(orow.id)))
                     conn.commit()
                     conn.close()
-                    st.success("Order updated. Customer will receive an approval link (email integration next).")
+                    st.success("Order updated.")
+                    st.warning("Production / Delivery Required")
+                    for _, it in items.iterrows():
+                        st.write(f"**{it['name']}**: {int(it.quantity)} required to be produced and/or delivered to the location before this order can be confirmed for pickup.")
+                    st.info("Customer will receive an approval link (email integration next).")
                     st.rerun()
 
     elif page == "My Sales Report":
