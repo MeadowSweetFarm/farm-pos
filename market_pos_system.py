@@ -366,6 +366,14 @@ except:
 
 st.markdown("---")
 
+# Initialize session state early
+if "role" not in st.session_state:
+    st.session_state.role = None
+    st.session_state.vendor_id = None
+    st.session_state.vendor_name = None
+    st.session_state.location_id = None
+    st.session_state.location_name = None
+
 # Check for location detail view via query param
 query_params = st.query_params
 if "location_id" in query_params and st.session_state.role is None:
@@ -388,13 +396,6 @@ if "location_id" in query_params and st.session_state.role is None:
         pass
 
 # Role handling
-if "role" not in st.session_state:
-    st.session_state.role = None
-    st.session_state.vendor_id = None
-    st.session_state.vendor_name = None
-    st.session_state.location_id = None
-    st.session_state.location_name = None
-
 def logout():
     st.session_state.role = None
     st.session_state.vendor_id = None
