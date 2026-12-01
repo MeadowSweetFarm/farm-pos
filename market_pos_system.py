@@ -102,6 +102,7 @@ def init_db():
             admin_email TEXT,
             admin_pin TEXT DEFAULT '1234',
             website TEXT,
+            schedule TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS vendors (
@@ -116,6 +117,7 @@ def init_db():
             pin TEXT DEFAULT '1234',
             stripe_account_id TEXT,
             website TEXT,
+            schedule TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
@@ -190,6 +192,7 @@ def init_db():
             admin_email TEXT,
             admin_pin TEXT DEFAULT '1234',
             website TEXT,
+            schedule TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS vendors (
@@ -204,6 +207,7 @@ def init_db():
             pin TEXT DEFAULT '1234',
             stripe_account_id TEXT,
             website TEXT,
+            schedule TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
@@ -266,6 +270,23 @@ def init_db():
         )''')
     conn.commit()
     conn.close()
+
+def is_open_now(schedule_json):
+    if not schedule_json:
+        return None
+    try:
+        import json
+        from datetime import datetime
+        sched = json.loads(schedule_json)
+        now = datetime.now()
+        day = now.strftime("%A")
+        if day not in sched or not sched[day].get("open"):
+            return False
+        open_t = datetime.strptime(sched[day]["open"], "%H:%M").time()
+        close_t = datetime.strptime(sched[day]["close"], "%H:%M").time()
+        return open_t <= now.time() <= close_t
+    except:
+        return None
 
 def phone_link(phone):
     if not phone:
@@ -333,14 +354,30 @@ init_db()
 
 st.set_page_config(page_title="Farm Fresh Montana", layout="wide", initial_sidebar_state="expanded")
 
-# Open Graph tags so shared links show Farm Fresh Montana instead of Streamlit
-st.markdown("""
-<meta property="og:title" content="Farm Fresh Montana" />
-<meta property="og:description" content="Local Farms. Real Food. Strong Communities. Shop fresh local products from Montana farms and ranches." />
-<meta property="og:url" content="https://www.farmfreshmt.com" />
-<meta property="og:type" content="website" />
-<meta name="description" content="Local Farms. Real Food. Strong Communities. Shop fresh local products from Montana farms and ranches." />
-""", unsafe_allow_html=True)
+# Inject Open Graph tags into the document head for link previews
+st.components.v1.html("""
+<script>
+try {
+  const head = window.parent.document.head;
+  if (!head.querySelector('meta[property="og:title"]')) {
+    const tags = [
+      ['property', 'og:title', 'Farm Fresh Montana'],
+      ['property', 'og:description', 'Local Farms. Real Food. Strong Communities. Fresh farm and ranch products direct to you.'],
+      ['property', 'og:url', 'https://www.farmfreshmt.com'],
+      ['property', 'og:type', 'website'],
+      ['name', 'description', 'Local Farms. Real Food. Strong Communities.']
+    ];
+    tags.forEach(([attr, name, content]) => {
+      const meta = document.createElement('meta');
+      meta.setAttribute(attr, name);
+      meta.setAttribute('content', content);
+      head.appendChild(meta);
+    });
+    window.parent.document.title = 'Farm Fresh Montana';
+  }
+} catch(e) {}
+</script>
+""", height=0)
 
 # Minimal CSS so content is always visible
 st.markdown("""
@@ -485,7 +522,7 @@ if st.session_state.role is None:
     search_term = st.text_input("Search by ZIP code or city", placeholder="Enter ZIP code or city name", label_visibility="collapsed")
     
     # Load locations
-    locations_df = read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
+    locations_df = read_sql("SELECT id, name, address, phone, email, website, schedule FROM locations", get_conn())
     
     if search_term:
         search_lower = search_term.lower()
@@ -501,11 +538,31 @@ if st.session_state.role is None:
         st.info("No market locations found. Try a different ZIP code or city, or check back later.")
     else:
         for _, loc in filtered.iterrows():
-            website_link = f" · [Website]({loc['website']})" if loc.get("website") else ""
-            st.markdown(f"""
-            **📍 <a href="?location_id={loc['id']}">{loc['name']}</a>**{website_link}  
-            {loc['address'] or 'Address not listed'} · {loc['phone'] or ''}
-            """)
+            website_link = f' · <a href="{loc["website"]}" target="_blank">Website</a>' if loc.get("website") else ""
+            status = is_open_now(loc.get("schedule"))
+            status_html = ""
+            if status is True:
+                status_html = ' <span style="color:green; font-weight:bold;">● Open</span>'
+            elif status is False:
+                status_html = ' <span style="color:red; font-weight:bold;">● Closed</span>'
+            st.markdown(f'''
+            <div style="margin-bottom: 12px;">
+            <strong>📍 <a href="?location_id={loc['id']}">{loc['name']}</a></strong>{status_html}{website_link}<br>
+            {loc['address'] or 'Address not listed'} · {phone_link(loc.get('phone')) or ''}
+            </div>
+            ''', unsafe_allow_html=True)
+            if loc.get("schedule"):
+                if st.button("Open Schedule", key=f"sched_{loc['id']}"):
+                    import json
+                    sched = json.loads(loc["schedule"])
+                    lines = []
+                    for day in ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]:
+                        s = sched.get(day, {})
+                        if s.get("open"):
+                            lines.append(f"{day}: {s['open']} – {s['close']}")
+                        else:
+                            lines.append(f"{day}: Closed")
+                    st.info("\n".join(lines))
     
     st.markdown("---")
     st.markdown('<div class="section-title">Quick Access</div>', unsafe_allow_html=True)
@@ -938,8 +995,49 @@ elif st.session_state.role == "location_admin":
                         st.rerun()
                     except Exception as e:
                         st.error(f"Error saving: {e}")
+        
+        # Schedule editor
+        st.markdown("---")
+        st.subheader("Hours of Operation")
+        import json
+        days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        current_sched = {}
+        if l.get("schedule"):
+            try:
+                current_sched = json.loads(l["schedule"])
+            except:
+                current_sched = {}
+        
+        with st.form("schedule_form"):
+            sched = {}
+            for day in days:
+                col1, col2, col3 = st.columns([2, 1, 1])
+                with col1:
+                    closed = st.checkbox(f"{day} Closed", value=not current_sched.get(day, {}).get("open"), key=f"cl_{day}")
+                with col2:
+                    open_t = st.time_input("Open", value=None, key=f"op_{day}", disabled=closed)
+                with col3:
+                    close_t = st.time_input("Close", value=None, key=f"clt_{day}", disabled=closed)
+                if not closed and open_t and close_t:
+                    sched[day] = {"open": open_t.strftime("%H:%M"), "close": close_t.strftime("%H:%M")}
+                else:
+                    sched[day] = {"open": None, "close": None}
+            if st.form_submit_button("Save Schedule"):
+                conn = get_conn()
+                conn.execute("UPDATE locations SET schedule=? WHERE id=?", (json.dumps(sched), loc_id))
+                conn.commit()
+                conn.close()
+                st.success("Schedule saved.")
+                st.rerun()
+        
+        # Show current status
+        status = is_open_now(l.get("schedule"))
+        if status is True:
+            st.success("Currently Open")
+        elif status is False:
+            st.error("Currently Closed")
         else:
-            st.error("Location not found.")
+            st.info("No schedule set")
 
     elif page == "Vendors":
         st.header(f"{loc_name} — Vendors")
