@@ -19,416 +19,140 @@ from openpyxl.styles import Font, Alignment, Border, Side
 import stripe
 import os
 
-# Database: use Supabase (PostgreSQL) when DATABASE_URL is set, otherwise SQLite
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
-USE_POSTGRES = bool(DATABASE_URL)
+# Database setup — use persistent disk if available
+import os
+DB_PATH = "/data/market_pos.db" if os.path.exists("/data") else "market_pos.db"
 
-if USE_POSTGRES:
-    import psycopg2
-    from psycopg2.extras import RealDictCursor
-    DB_MODE = "Supabase (PostgreSQL)"
-else:
-    # Fallback SQLite
-    try:
-        if not os.path.isdir("/data"):
-            os.makedirs("/data", exist_ok=True)
-    except Exception:
-        pass
-    if os.path.isdir("/data") and os.access("/data", os.W_OK):
-        DB_PATH = "/data/market_pos.db"
-        DB_MODE = "persistent (/data)"
-    else:
-        DB_PATH = "market_pos.db"
-        DB_MODE = "temporary (will reset on deploy)"
-
-class PGCursor:
-    def __init__(self, cursor):
-        self._cursor = cursor
-        self.lastrowid = None
-    def execute(self, sql, params=None):
-        if params is not None:
-            sql = sql.replace("?", "%s")
-        # Capture last insert id for Postgres
-        if "INSERT INTO" in sql.upper() and "RETURNING" not in sql.upper():
-            sql = sql.rstrip().rstrip(";") + " RETURNING id"
-        result = self._cursor.execute(sql, params)
-        if "RETURNING" in sql.upper():
-            row = self._cursor.fetchone()
-            if row:
-                self.lastrowid = row[0]
-        return result
-    def __getattr__(self, name):
-        return getattr(self._cursor, name)
-
-class PGConn:
-    """Thin wrapper so existing ? placeholders work with psycopg2."""
-    def __init__(self, conn):
-        self._conn = conn
-    def cursor(self):
-        return PGCursor(self._conn.cursor())
-    def execute(self, sql, params=None):
-        if params is not None:
-            sql = sql.replace("?", "%s")
-        return self._conn.cursor().execute(sql, params)
-    def commit(self):
-        return self._conn.commit()
-    def close(self):
-        return self._conn.close()
-    def __getattr__(self, name):
-        return getattr(self._conn, name)
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('''CREATE TABLE IF NOT EXISTS locations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE NOT NULL,
+        address TEXT,
+        phone TEXT,
+        email TEXT,
+        admin_name TEXT,
+        admin_address TEXT,
+        admin_phone TEXT,
+        admin_email TEXT,
+        admin_pin TEXT DEFAULT '1234',
+        website TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS vendors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE NOT NULL,
+        company_name TEXT,
+        address TEXT,
+        phone TEXT,
+        contact_name TEXT,
+        fee_percent REAL DEFAULT 10.0,
+        contact TEXT,
+        pin TEXT DEFAULT '1234',
+        stripe_account_id TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        location_id INTEGER,
+        vendor_id INTEGER,
+        fee_percent REAL DEFAULT 10.0,
+        pin TEXT DEFAULT '1234',
+        UNIQUE(location_id, vendor_id),
+        FOREIGN KEY (location_id) REFERENCES locations(id),
+        FOREIGN KEY (vendor_id) REFERENCES vendors(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        vendor_id INTEGER,
+        name TEXT NOT NULL,
+        price REAL NOT NULL,
+        barcode TEXT UNIQUE NOT NULL,
+        inventory INTEGER DEFAULT 0,
+        category TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (vendor_id) REFERENCES vendors(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        location_id INTEGER,
+        product_id INTEGER,
+        inventory INTEGER DEFAULT 0,
+        UNIQUE(location_id, product_id),
+        FOREIGN KEY (location_id) REFERENCES locations(id),
+        FOREIGN KEY (product_id) REFERENCES products(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS inventory_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER,
+        location_id INTEGER,
+        change_qty INTEGER,
+        reason TEXT,
+        notes TEXT,
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (product_id) REFERENCES products(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS sales (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        location_id INTEGER,
+        sale_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        total_amount REAL,
+        payment_method TEXT,
+        FOREIGN KEY (location_id) REFERENCES locations(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS sale_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sale_id INTEGER,
+        product_id INTEGER,
+        vendor_id INTEGER,
+        quantity INTEGER,
+        unit_price REAL,
+        line_total REAL,
+        FOREIGN KEY (sale_id) REFERENCES sales(id),
+        FOREIGN KEY (product_id) REFERENCES products(id)
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )''')
+    conn.commit()
+    conn.close()
 
 def get_conn():
-    if USE_POSTGRES:
-        return PGConn(psycopg2.connect(DATABASE_URL))
     conn = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
-def init_db():
-    conn = get_conn()
-    c = conn.cursor()
-    if USE_POSTGRES:
-        # PostgreSQL schema
-        c.execute('''CREATE TABLE IF NOT EXISTS locations (
-            id SERIAL PRIMARY KEY,
-            name TEXT UNIQUE NOT NULL,
-            address TEXT,
-            phone TEXT,
-            email TEXT,
-            admin_name TEXT,
-            admin_address TEXT,
-            admin_phone TEXT,
-            admin_email TEXT,
-            admin_pin TEXT DEFAULT '1234',
-            website TEXT,
-            schedule TEXT,
-            location_fee_percent REAL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS vendors (
-            id SERIAL PRIMARY KEY,
-            name TEXT UNIQUE NOT NULL,
-            company_name TEXT,
-            address TEXT,
-            phone TEXT,
-            contact_name TEXT,
-            fee_percent REAL DEFAULT 10.0,
-            contact TEXT,
-            pin TEXT DEFAULT '1234',
-            stripe_account_id TEXT,
-            website TEXT,
-            schedule TEXT,
-            location_fee_percent REAL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
-            id SERIAL PRIMARY KEY,
-            location_id INTEGER,
-            vendor_id INTEGER,
-            fee_percent REAL DEFAULT 10.0,
-            pin TEXT DEFAULT '1234',
-            UNIQUE(location_id, vendor_id)
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS products (
-            id SERIAL PRIMARY KEY,
-            vendor_id INTEGER,
-            name TEXT NOT NULL,
-            price REAL NOT NULL,
-            barcode TEXT UNIQUE NOT NULL,
-            inventory INTEGER DEFAULT 0,
-            category TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
-            id SERIAL PRIMARY KEY,
-            location_id INTEGER,
-            product_id INTEGER,
-            inventory INTEGER DEFAULT 0,
-            UNIQUE(location_id, product_id)
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS inventory_log (
-            id SERIAL PRIMARY KEY,
-            product_id INTEGER,
-            location_id INTEGER,
-            change_qty INTEGER,
-            reason TEXT,
-            notes TEXT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS sales (
-            id SERIAL PRIMARY KEY,
-            location_id INTEGER,
-            sale_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            total_amount REAL,
-            payment_method TEXT
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS sale_items (
-            id SERIAL PRIMARY KEY,
-            sale_id INTEGER,
-            product_id INTEGER,
-            vendor_id INTEGER,
-            quantity INTEGER,
-            unit_price REAL,
-            line_total REAL
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS predelivery_orders (
-            id SERIAL PRIMARY KEY,
-            order_number TEXT UNIQUE,
-            vendor_id INTEGER,
-            location_id INTEGER,
-            customer_email TEXT,
-            customer_name TEXT,
-            requested_pickup_date DATE,
-            confirmed_pickup_date DATE,
-            status TEXT DEFAULT 'Requested',
-            location_fee_percent REAL DEFAULT 0,
-            total REAL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            vendor_reviewed_at TIMESTAMP,
-            customer_approved_at TIMESTAMP,
-            expires_at TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS predelivery_items (
-            id SERIAL PRIMARY KEY,
-            order_id INTEGER,
-            product_id INTEGER,
-            quantity INTEGER,
-            unit_price REAL,
-            reserved INTEGER DEFAULT 0
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS categories (
-            id SERIAL PRIMARY KEY,
-            name TEXT UNIQUE NOT NULL
-        )''')
-    else:
-        # Original SQLite schema
-        c.execute('''CREATE TABLE IF NOT EXISTS locations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            address TEXT,
-            phone TEXT,
-            email TEXT,
-            admin_name TEXT,
-            admin_address TEXT,
-            admin_phone TEXT,
-            admin_email TEXT,
-            admin_pin TEXT DEFAULT '1234',
-            website TEXT,
-            schedule TEXT,
-            location_fee_percent REAL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS vendors (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL,
-            company_name TEXT,
-            address TEXT,
-            phone TEXT,
-            contact_name TEXT,
-            fee_percent REAL DEFAULT 10.0,
-            contact TEXT,
-            pin TEXT DEFAULT '1234',
-            stripe_account_id TEXT,
-            website TEXT,
-            schedule TEXT,
-            location_fee_percent REAL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS location_vendors (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            location_id INTEGER,
-            vendor_id INTEGER,
-            fee_percent REAL DEFAULT 10.0,
-            pin TEXT DEFAULT '1234',
-            UNIQUE(location_id, vendor_id)
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            vendor_id INTEGER,
-            name TEXT NOT NULL,
-            price REAL NOT NULL,
-            barcode TEXT UNIQUE NOT NULL,
-            inventory INTEGER DEFAULT 0,
-            category TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            location_id INTEGER,
-            product_id INTEGER,
-            inventory INTEGER DEFAULT 0,
-            UNIQUE(location_id, product_id)
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS inventory_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            product_id INTEGER,
-            location_id INTEGER,
-            change_qty INTEGER,
-            reason TEXT,
-            notes TEXT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS sales (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            location_id INTEGER,
-            sale_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            total_amount REAL,
-            payment_method TEXT
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS sale_items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            sale_id INTEGER,
-            product_id INTEGER,
-            vendor_id INTEGER,
-            quantity INTEGER,
-            unit_price REAL,
-            line_total REAL
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )''')
-        c.execute('''CREATE TABLE IF NOT EXISTS categories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT UNIQUE NOT NULL
-        )''')
-    conn.commit()
-    conn.close()
-
-def is_open_now(schedule_json):
-    if not schedule_json:
-        return None
-    try:
-        import json
-        from datetime import datetime
-        sched = json.loads(schedule_json)
-        now = datetime.now()
-        day = now.strftime("%A")
-        if day not in sched or not sched[day].get("open"):
-            return False
-        open_t = datetime.strptime(sched[day]["open"], "%H:%M").time()
-        close_t = datetime.strptime(sched[day]["close"], "%H:%M").time()
-        return open_t <= now.time() <= close_t
-    except:
-        return None
-
-def phone_link(phone):
-    if not phone:
-        return ""
-    clean = ''.join(c for c in str(phone) if c.isdigit() or c == '+')
-    return f'<a href="tel:{clean}">{phone}</a>'
-
-def get_smtp_config():
-    """Load SMTP settings from the exact Render secret path found in shell."""
-    # Exact path discovered via shell
-    secrets_path = "/etc/secrets/..2026_12_02_19_10_36.3280129542/secrets.toml"
-    if os.path.exists(secrets_path):
-        try:
-            import tomllib
-            with open(secrets_path, "rb") as f:
-                data = tomllib.load(f)
-            return {
-                "server": data.get("SMTP_SERVER"),
-                "port": int(data.get("SMTP_PORT", 587)),
-                "user": data.get("SMTP_USER"),
-                "password": data.get("SMTP_PASS"),
-                "from_email": data.get("FROM_EMAIL"),
-            }
-        except Exception as e:
-            return {"server": None, "error": str(e)}
-    # Fallback to environment
-    return {
-        "server": os.environ.get("SMTP_SERVER"),
-        "port": int(os.environ.get("SMTP_PORT", 587)),
-        "user": os.environ.get("SMTP_USER"),
-        "password": os.environ.get("SMTP_PASS"),
-        "from_email": os.environ.get("FROM_EMAIL"),
-    }
-
-def send_email(to_email, subject, body):
-    """Send email via SMTP. Uses Streamlit secrets or environment variables."""
-    cfg = get_smtp_config()
-    server = cfg["server"]
-    port = cfg["port"]
-    user = cfg["user"]
-    password = cfg["password"]
-    from_email = cfg["from_email"] or user
-
-    if not all([server, user, password]):
-        return False, "SMTP not configured"
-
-    try:
-        msg = MIMEText(body, "plain", "utf-8")
-        msg["Subject"] = subject
-        msg["From"] = from_email
-        msg["To"] = to_email
-
-        with smtplib.SMTP(server, port) as s:
-            s.starttls()
-            s.login(user, password)
-            s.sendmail(from_email, [to_email], msg.as_string())
-        return True, "Email sent"
-    except Exception as e:
-        return False, str(e)
-
 def generate_barcode():
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
 
-def read_sql(sql, conn=None, params=None):
-    """pandas read_sql that works with both SQLite and PostgreSQL."""
-    if conn is None:
-        conn = get_conn()
-    if USE_POSTGRES and params is not None:
-        sql = sql.replace("?", "%s")
-    return pd.read_sql(sql, conn, params=params)
-
-def log_inventory_change(product_id, change_qty, reason, notes="", conn=None):
-    close_after = False
-    if conn is None:
-        conn = get_conn()
-        close_after = True
+def log_inventory_change(product_id, change_qty, reason, notes=""):
+    conn = get_conn()
     conn.execute("INSERT INTO inventory_log (product_id, change_qty, reason, notes) VALUES (?, ?, ?, ?)",
                  (product_id, change_qty, reason, notes))
-    if close_after:
-        conn.commit()
-        conn.close()
+    conn.commit()
+    conn.close()
 
 def get_setting(key, default=""):
     conn = get_conn()
-    row = read_sql("SELECT value FROM settings WHERE key=?", conn, params=(key,))
+    row = pd.read_sql("SELECT value FROM settings WHERE key=?", conn, params=(key,))
     conn.close()
     return row.iloc[0,0] if not row.empty else default
 
 def set_setting(key, value):
     conn = get_conn()
-    if USE_POSTGRES:
-        conn.execute("""INSERT INTO settings (key, value) VALUES (%s, %s)
-                        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""", (key, value))
-    else:
-        conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, value))
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", (key, value))
     conn.commit()
     conn.close()
 
 # Ensure columns / tables exist for upgrades
 try:
     conn = get_conn()
-    for stmt in [
-        "ALTER TABLE sales ADD COLUMN location_id INTEGER",
-        "ALTER TABLE inventory_log ADD COLUMN location_id INTEGER",
-        "ALTER TABLE locations ADD COLUMN website TEXT",
-        "ALTER TABLE vendors ADD COLUMN website TEXT",
-        "ALTER TABLE locations ADD COLUMN schedule TEXT",
-        "ALTER TABLE locations ADD COLUMN location_fee_percent REAL DEFAULT 0",
-    ]:
-        try:
-            conn.execute(stmt)
-        except:
-            pass
+    conn.execute("ALTER TABLE sales ADD COLUMN location_id INTEGER")
+    conn.execute("ALTER TABLE inventory_log ADD COLUMN location_id INTEGER")
+    conn.execute("ALTER TABLE locations ADD COLUMN website TEXT")
     conn.commit()
     conn.close()
 except:
@@ -437,31 +161,6 @@ except:
 init_db()
 
 st.set_page_config(page_title="Farm Fresh Montana", layout="wide", initial_sidebar_state="expanded")
-
-# Inject Open Graph tags into the document head for link previews
-st.components.v1.html("""
-<script>
-try {
-  const head = window.parent.document.head;
-  if (!head.querySelector('meta[property="og:title"]')) {
-    const tags = [
-      ['property', 'og:title', 'Farm Fresh Montana'],
-      ['property', 'og:description', 'Local Farms. Real Food. Strong Communities. Fresh farm and ranch products direct to you.'],
-      ['property', 'og:url', 'https://www.farmfreshmt.com'],
-      ['property', 'og:type', 'website'],
-      ['name', 'description', 'Local Farms. Real Food. Strong Communities.']
-    ];
-    tags.forEach(([attr, name, content]) => {
-      const meta = document.createElement('meta');
-      meta.setAttribute(attr, name);
-      meta.setAttribute('content', content);
-      head.appendChild(meta);
-    });
-    window.parent.document.title = 'Farm Fresh Montana';
-  }
-} catch(e) {}
-</script>
-""", height=0)
 
 # Minimal CSS so content is always visible
 st.markdown("""
@@ -487,29 +186,19 @@ except:
 
 st.markdown("---")
 
-# Initialize session state early
-if "role" not in st.session_state:
-    st.session_state.role = None
-    st.session_state.vendor_id = None
-    st.session_state.vendor_name = None
-    st.session_state.location_id = None
-    st.session_state.location_name = None
-
 # Check for location detail view via query param
 query_params = st.query_params
 if "location_id" in query_params and st.session_state.role is None:
     try:
         loc_id = int(query_params["location_id"])
-        loc = read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
+        loc = pd.read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
         if not loc.empty:
             l = loc.iloc[0]
             st.header(l["name"])
             if l.get("website"):
                 st.markdown(f"**Website:** [{l['website']}]({l['website']})")
-            addr = l.get('address') or 'Not listed'
-            maps_url = "https://maps.google.com/?q=" + addr.replace(' ', '+').replace(',', '%2C')
-            st.markdown(f"**Address:** <a href=\"{maps_url}\" target=\"_blank\">{addr}</a>", unsafe_allow_html=True)
-            st.markdown(f"**Phone:** {phone_link(l.get('phone')) or 'Not listed'}", unsafe_allow_html=True)
+            st.markdown(f"**Address:** {l.get('address') or 'Not listed'}")
+            st.markdown(f"**Phone:** {l.get('phone') or 'Not listed'}")
             st.markdown(f"**Email:** {l.get('email') or 'Not listed'}")
             if st.button("← Back to Home"):
                 st.query_params.clear()
@@ -519,6 +208,13 @@ if "location_id" in query_params and st.session_state.role is None:
         pass
 
 # Role handling
+if "role" not in st.session_state:
+    st.session_state.role = None
+    st.session_state.vendor_id = None
+    st.session_state.vendor_name = None
+    st.session_state.location_id = None
+    st.session_state.location_name = None
+
 def logout():
     st.session_state.role = None
     st.session_state.vendor_id = None
@@ -528,70 +224,6 @@ def logout():
     st.rerun()
 
 if st.session_state.role is None:
-    if st.session_state.get("predelivery_mode"):
-        st.header("Request Predelivery Order")
-        st.write("Select a vendor and location, choose products, and request a pickup date.")
-        vendors = read_sql("SELECT id, name FROM vendors ORDER BY name", get_conn())
-        if vendors.empty:
-            st.info("No vendors available yet.")
-        else:
-            sel_v = st.selectbox("Vendor", vendors["name"].tolist())
-            vrow = vendors[vendors.name == sel_v].iloc[0]
-            locs = read_sql("""
-                SELECT l.id, l.name FROM locations l
-                JOIN location_vendors lv ON lv.location_id = l.id
-                WHERE lv.vendor_id = ?
-            """, get_conn(), params=(int(vrow.id),))
-            if locs.empty:
-                st.info("This vendor is not linked to any locations.")
-            else:
-                sel_l = st.selectbox("Location", locs["name"].tolist())
-                lrow = locs[locs.name == sel_l].iloc[0]
-                prods = read_sql("""
-                    SELECT p.id, p.name, p.price, COALESCE(p.inventory, 0) as vendor_stock
-                    FROM products p
-                    WHERE p.vendor_id = ?
-                """, get_conn(), params=(int(vrow.id),))
-                if prods.empty:
-                    st.info("No products for this vendor at the location.")
-                else:
-                    st.subheader("Products")
-                    qtys = {}
-                    for _, p in prods.iterrows():
-                        avail = int(p.vendor_stock)
-                        qtys[p.id] = st.number_input(f"{p['name']} (${p.price:.2f}) — Vendor Inventory: {avail}", 
-                                                     min_value=0, max_value=avail, value=0, key=f"pre_{p.id}")
-                    pickup = st.date_input("Requested Pickup Date", min_value=date.today())
-                    cust_name = st.text_input("Your Name")
-                    cust_email = st.text_input("Your Email")
-                    if st.button("Submit Request", type="primary") and cust_email and any(qtys.values()):
-                        import uuid
-                        order_num = "PRE-" + uuid.uuid4().hex[:8].upper()
-                        conn = get_conn()
-                        c = conn.cursor()
-                        c.execute("""INSERT INTO predelivery_orders 
-                            (order_number, vendor_id, location_id, customer_email, customer_name, 
-                             requested_pickup_date, status) VALUES (?,?,?,?,?,?,?)""",
-                            (order_num, int(vrow.id), int(lrow.id), cust_email, cust_name, 
-                             pickup.isoformat(), "Requested"))
-                        oid = c.lastrowid
-                        for pid, qty in qtys.items():
-                            if qty > 0:
-                                price = float(prods[prods.id == pid].iloc[0].price)
-                                c.execute("""INSERT INTO predelivery_items (order_id, product_id, quantity, unit_price)
-                                             VALUES (?,?,?,?)""", (int(oid), int(pid), int(qty), price))
-                        conn.commit()
-                        conn.close()
-                        st.success(f"Request submitted! Order number: {order_num}")
-                        st.info("The vendor will review and email you a confirmation link. You have 24 hours to approve.")
-                        if st.button("Done"):
-                            st.session_state.predelivery_mode = False
-                            st.rerun()
-        if st.button("← Back"):
-            st.session_state.predelivery_mode = False
-            st.rerun()
-        st.stop()
-
     # Professional landing page matching the design concept
     st.markdown("""
     <style>
@@ -622,55 +254,12 @@ if st.session_state.role is None:
             pass
     
     st.markdown("---")
-    st.markdown('<div class="section-title">Search Products</div>', unsafe_allow_html=True)
-    
-    cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
-    cat_options = ["All Categories"] + (cats["name"].tolist() if not cats.empty else [])
-    col_cat, col_search = st.columns([1, 2])
-    with col_cat:
-        sel_cat = st.selectbox("Category", cat_options)
-    with col_search:
-        prod_search = st.text_input("Product name", placeholder="Search product name")
-    
-    if st.button("Search Products"):
-        query = """
-            SELECT DISTINCT p.name as product, v.name as vendor,
-                   l.name as location, l.id as location_id, l.address as address
-            FROM products p
-            JOIN vendors v ON p.vendor_id = v.id
-            JOIN location_vendors lv ON lv.vendor_id = v.id
-            JOIN locations l ON lv.location_id = l.id
-            LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = l.id
-            WHERE COALESCE(li.inventory, 0) > 0
-        """
-        params = []
-        if sel_cat != "All Categories":
-            query += " AND p.category = ?"
-            params.append(sel_cat)
-        if prod_search:
-            query += " AND p.name ILIKE ?"
-            params.append(f"%{prod_search}%")
-        query += " ORDER BY p.name, l.name"
-        
-        results = read_sql(query, get_conn(), params=params if params else None)
-        if results.empty:
-            st.info("No products found matching your search.")
-        else:
-            for _, r in results.iterrows():
-                loc_name = r.get("Location") or r.get("location") or ""
-                loc_id = r.get("location_id") or r.get("Location_id") or 0
-                vendor = r.get("Vendor") or r.get("vendor") or ""
-                product = r.get("Product") or r.get("product") or ""
-                loc_link = f'<a href="?location_id={loc_id}">{loc_name}</a>'
-                st.markdown(f"**{product}** — {vendor}<br>{loc_link}", unsafe_allow_html=True)
-    
-    st.markdown("---")
     st.markdown('<div class="section-title">Find a Market Location</div>', unsafe_allow_html=True)
     
     search_term = st.text_input("Search by ZIP code or city", placeholder="Enter ZIP code or city name", label_visibility="collapsed")
     
     # Load locations
-    locations_df = read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
+    locations_df = pd.read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
     
     if search_term:
         search_lower = search_term.lower()
@@ -686,39 +275,14 @@ if st.session_state.role is None:
         st.info("No market locations found. Try a different ZIP code or city, or check back later.")
     else:
         for _, loc in filtered.iterrows():
-            website_link = f' · <a href="{loc["website"]}" target="_blank">Website</a>' if loc.get("website") else ""
-            status = is_open_now(loc.get("schedule")) if "schedule" in loc.index else None
-            status_html = ""
-            if status is True:
-                status_html = ' <span style="color:green; font-weight:bold;">● Open</span>'
-            elif status is False:
-                status_html = ' <span style="color:red; font-weight:bold;">● Closed</span>'
-            phone_html = phone_link(loc.get('phone')) if 'phone_link' in dir() else (loc.get('phone') or '')
-            st.markdown(f'''
-            <div style="margin-bottom: 12px;">
-            <strong>📍 <a href="?location_id={loc['id']}">{loc['name']}</a></strong>{status_html}{website_link}<br>
-            {loc['address'] or 'Address not listed'} · {phone_html}
-            </div>
-            ''', unsafe_allow_html=True)
-            if loc.get("schedule"):
-                if st.button("Open Schedule", key=f"sched_{loc['id']}"):
-                    import json
-                    sched = json.loads(loc["schedule"])
-                    lines = []
-                    for day in ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]:
-                        s = sched.get(day, {})
-                        if s.get("open"):
-                            lines.append(f"{day}: {s['open']} – {s['close']}")
-                        else:
-                            lines.append(f"{day}: Closed")
-                    st.info("\n".join(lines))
+            website_link = f" · [Website]({loc['website']})" if loc.get("website") else ""
+            st.markdown(f"""
+            **📍 [{loc['name']}](?location_id={loc['id']})**{website_link}  
+            {loc['address'] or 'Address not listed'} · {loc['phone'] or ''}
+            """)
     
     st.markdown("---")
     st.markdown('<div class="section-title">Quick Access</div>', unsafe_allow_html=True)
-    
-    if st.button("Request Predelivery Order", use_container_width=True, type="primary"):
-        st.session_state.predelivery_mode = True
-        st.rerun()
     
     q1, q2, q3, q4 = st.columns(4)
     with q1:
@@ -743,7 +307,7 @@ if st.session_state.role is None:
 
 if st.session_state.role == "location_select":
     st.subheader("Select Location")
-    locations = read_sql("SELECT id, name FROM locations", get_conn())
+    locations = pd.read_sql("SELECT id, name FROM locations", get_conn())
     if locations.empty:
         st.warning("No locations yet. System Manager must create one first.")
         if st.button("Back"): logout()
@@ -753,7 +317,7 @@ if st.session_state.role == "location_select":
     if st.button("Login"):
         lrow = locations[locations.name == sel].iloc[0]
         conn = get_conn()
-        actual = read_sql("SELECT admin_pin FROM locations WHERE id=?", conn, params=(int(lrow.id),)).iloc[0,0]
+        actual = pd.read_sql("SELECT admin_pin FROM locations WHERE id=?", conn, params=(int(lrow.id),)).iloc[0,0]
         conn.close()
         if pin == (actual or "1234"):
             st.session_state.role = "location_admin"
@@ -767,7 +331,7 @@ if st.session_state.role == "location_select":
 
 if st.session_state.role == "customer_select":
     st.subheader("Select Location for Checkout")
-    locations = read_sql("SELECT id, name FROM locations", get_conn())
+    locations = pd.read_sql("SELECT id, name FROM locations", get_conn())
     if locations.empty:
         st.warning("No locations yet.")
         if st.button("Back"): logout()
@@ -784,7 +348,7 @@ if st.session_state.role == "customer_select":
 
 if st.session_state.role == "vendor_select":
     st.subheader("Select Your Vendor")
-    vendors = read_sql("SELECT id, name FROM vendors", get_conn())
+    vendors = pd.read_sql("SELECT id, name FROM vendors", get_conn())
     if vendors.empty:
         st.warning("No vendors yet.")
         if st.button("Back"): logout()
@@ -794,7 +358,7 @@ if st.session_state.role == "vendor_select":
     if st.button("Login"):
         vrow = vendors[vendors.name == sel].iloc[0]
         conn = get_conn()
-        actual_pin = read_sql("SELECT pin FROM vendors WHERE id=?", conn, params=(int(vrow.id),)).iloc[0,0]
+        actual_pin = pd.read_sql("SELECT pin FROM vendors WHERE id=?", conn, params=(int(vrow.id),)).iloc[0,0]
         conn.close()
         if pin == (actual_pin or "1234"):
             st.session_state.role = "vendor"
@@ -809,25 +373,18 @@ if st.session_state.role == "vendor_select":
 st.sidebar.success(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
                    (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
                    (f" ({st.session_state.vendor_name})" if st.session_state.role == "vendor" else ""))
-if st.sidebar.button("Logout", type="primary"):
-    logout()
-
-# Also show logout in main area for vendors
-if st.session_state.role == "vendor":
-    if st.button("Log Out", key="vendor_logout"):
-        logout()
+if st.sidebar.button("Logout"): logout()
 
 if st.session_state.role == "system_manager":
-    pages = ["Dashboard", "All Locations", "Add Location", "All Vendors", "Categories", "Reports", "Settings"]
+    pages = ["All Locations", "Add Location", "All Vendors", "Dashboard", "Settings"]
 elif st.session_state.role == "location_admin":
-    pages = ["Location Dashboard", "Location Information", "Vendors", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
+    pages = ["Location Dashboard", "Vendors", "All Inventory", "Checkout / POS", "Settlements & Payments", "Reports"]
 elif st.session_state.role == "vendor":
-    pages = ["My Inventory", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report"]
+    pages = ["My Inventory", "Add / Edit Products", "My Sales Report"]
 else:
     pages = ["Checkout"]
 
 page = st.sidebar.radio("Menu", pages)
-st.session_state.page = page
 
 # ==================== HELPER FUNCTIONS ====================
 def create_barcode_image(code):
@@ -917,7 +474,7 @@ def to_excel(df, sheet_name="Data"):
 if st.session_state.role == "system_manager":
     if page == "All Locations":
         st.header("All Locations")
-        locs = read_sql("SELECT id, name, address, phone, email, admin_name, admin_email FROM locations", get_conn())
+        locs = pd.read_sql("SELECT id, name, address, phone, email, admin_name, admin_email FROM locations", get_conn())
         if not locs.empty:
             st.dataframe(locs, use_container_width=True)
         else:
@@ -925,7 +482,7 @@ if st.session_state.role == "system_manager":
 
     elif page == "Add Location":
         st.header("Add New Location")
-        with st.form("add_loc", clear_on_submit=True):
+        with st.form("add_loc"):
             name = st.text_input("Location Name*")
             address = st.text_area("Address")
             phone = st.text_input("Phone")
@@ -953,150 +510,20 @@ if st.session_state.role == "system_manager":
 
     elif page == "All Vendors":
         st.header("All Vendors (System-wide)")
-        vendors = read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
-                                 fee_percent, pin, stripe_account_id FROM vendors""", get_conn())
-        if vendors.empty:
-            st.info("No vendors yet.")
-        else:
-            st.dataframe(vendors[["name","company_name","contact_name","phone","fee_percent"]], use_container_width=True)
-            st.markdown("---")
-            st.subheader("Edit Vendor")
-            sel = st.selectbox("Select Vendor to Edit", vendors["name"].tolist())
-            row = vendors[vendors.name==sel].iloc[0]
-            with st.form("edit_vendor_form"):
-                new_name = st.text_input("Vendor / Business Name", value=row.name)
-                new_company = st.text_input("Company Name", value=row.company_name or "")
-                new_contact_name = st.text_input("Contact Person", value=row.contact_name or "")
-                new_phone = st.text_input("Phone", value=row.phone or "")
-                new_address = st.text_area("Address", value=row.address or "")
-                new_website = st.text_input("Website", value=row.website or "" if "website" in row else "")
-                new_fee = st.number_input("Fee %", value=float(row.fee_percent or 10))
-                new_pin = st.text_input("PIN", value=row.pin or "1234")
-                new_stripe = st.text_input("Stripe Account ID", value=row.stripe_account_id or "")
-                if st.form_submit_button("Save Changes", type="primary"):
-                    conn = get_conn()
-                    conn.execute("""UPDATE vendors SET name=?, company_name=?, contact_name=?, phone=?, 
-                                    address=?, fee_percent=?, pin=?, stripe_account_id=? WHERE id=?""",
-                                 (new_name, new_company, new_contact_name, new_phone, new_address, 
-                                  new_fee, new_pin, new_stripe or None, int(row.id)))
-                    conn.commit()
-                    conn.close()
-                    st.success("Vendor updated.")
-                    st.rerun()
+        vendors = pd.read_sql("SELECT id, name, company_name, contact_name, phone FROM vendors", get_conn())
+        st.dataframe(vendors, use_container_width=True)
 
     elif page == "Dashboard":
         st.header("System Dashboard")
         conn = get_conn()
-        n_loc = read_sql("SELECT COUNT(*) FROM locations", conn).iloc[0,0]
-        n_ven = read_sql("SELECT COUNT(*) FROM vendors", conn).iloc[0,0]
-        n_prod = read_sql("SELECT COUNT(*) FROM products", conn).iloc[0,0]
+        n_loc = pd.read_sql("SELECT COUNT(*) FROM locations", conn).iloc[0,0]
+        n_ven = pd.read_sql("SELECT COUNT(*) FROM vendors", conn).iloc[0,0]
+        n_prod = pd.read_sql("SELECT COUNT(*) FROM products", conn).iloc[0,0]
         conn.close()
         c1, c2, c3 = st.columns(3)
         c1.metric("Locations", n_loc)
         c2.metric("Vendors", n_ven)
         c3.metric("Products", n_prod)
-        
-        st.markdown("---")
-        st.subheader("Quick Start")
-        st.markdown("""
-        1. **Add Location** — create a market location and set its admin PIN  
-        2. **Categories** — add product categories (Flour, Produce, Meat, etc.)  
-        3. **All Vendors** — create vendors or link existing ones  
-        4. Location Admins and Vendors can then log in and manage inventory and sales
-        """)
-        if n_loc == 0:
-            st.info("Start by adding your first location.")
-
-    elif page == "Categories":
-        st.header("Product Categories")
-        st.write("Create categories that vendors can select when adding products.")
-        
-        with st.form("add_cat", clear_on_submit=True):
-            new_cat = st.text_input("New Category Name")
-            if st.form_submit_button("Add Category") and new_cat:
-                try:
-                    conn = get_conn()
-                    conn.execute("INSERT INTO categories (name) VALUES (?)", (new_cat.strip(),))
-                    conn.commit()
-                    conn.close()
-                    st.success(f"Category '{new_cat}' added.")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"Could not add category: {e}")
-        
-        cats = read_sql("SELECT id, name FROM categories ORDER BY name", get_conn())
-        if cats.empty:
-            st.info("No categories yet. Add one above.")
-        else:
-            st.dataframe(cats, use_container_width=True)
-            sel = st.selectbox("Delete Category", cats["name"].tolist())
-            if st.button("Delete Selected Category"):
-                conn = get_conn()
-                conn.execute("DELETE FROM categories WHERE name=?", (sel,))
-                conn.commit()
-                conn.close()
-                st.success("Deleted")
-                st.rerun()
-
-    elif page == "Reports":
-        st.header("System Reports")
-        
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            d1 = st.date_input("From", date.today()-timedelta(days=30), key="sm_from")
-        with col2:
-            d2 = st.date_input("To", date.today(), key="sm_to")
-        with col3:
-            locs = read_sql("SELECT id, name FROM locations", get_conn())
-            loc_options = ["All Locations"] + locs["name"].tolist() if not locs.empty else ["All Locations"]
-            sel_loc = st.selectbox("Location", loc_options)
-        
-        params = [d1.isoformat(), d2.isoformat()]
-        loc_filter = ""
-        if sel_loc != "All Locations" and not locs.empty:
-            loc_id_sel = int(locs[locs.name == sel_loc].iloc[0].id)
-            loc_filter = "AND s.location_id = ?"
-            params.append(loc_id_sel)
-        
-        sales = read_sql(f"""
-            SELECT l.name as Location, v.name as Vendor,
-                   SUM(si.line_total) as Gross_Sales,
-                   SUM(si.quantity) as Items_Sold,
-                   COUNT(DISTINCT s.id) as Transactions
-            FROM sale_items si
-            JOIN sales s ON si.sale_id = s.id
-            JOIN vendors v ON si.vendor_id = v.id
-            JOIN locations l ON s.location_id = l.id
-            WHERE date(s.sale_date) BETWEEN ? AND ? {loc_filter}
-            GROUP BY l.id, v.id
-            ORDER BY l.name, v.name
-        """, get_conn(), params=params)
-        
-        st.caption(f"Period: {d1} to {d2}  |  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-        
-        if sales.empty:
-            st.info("No sales in this period.")
-        else:
-            fees = read_sql("SELECT name, fee_percent FROM vendors", get_conn())
-            sales = sales.merge(fees, left_on="Vendor", right_on="name", how="left")
-            sales["Fee"] = sales["Gross_Sales"] * (sales["fee_percent"].fillna(10)/100)
-            sales["Net_to_Vendor"] = sales["Gross_Sales"] - sales["Fee"]
-            
-            for loc in sales["Location"].unique():
-                st.subheader(loc)
-                loc_df = sales[sales.Location == loc][["Vendor", "Gross_Sales", "Items_Sold", "Transactions", "fee_percent", "Fee", "Net_to_Vendor"]]
-                st.dataframe(loc_df, use_container_width=True)
-                st.markdown(f"**{loc} Subtotal:** ${loc_df['Gross_Sales'].sum():.2f}  |  Fee: ${loc_df['Fee'].sum():.2f}  |  Net: ${loc_df['Net_to_Vendor'].sum():.2f}")
-                st.markdown("---")
-            
-            st.metric("Grand Total", f"${sales['Gross_Sales'].sum():.2f}")
-            
-            col1, col2 = st.columns(2)
-            with col1:
-                st.download_button("Excel", to_excel(sales[["Location","Vendor","Gross_Sales","Items_Sold","Transactions","fee_percent","Fee","Net_to_Vendor"]]),
-                                   f"system_report_{d1}_{d2}.xlsx")
-            with col2:
-                st.download_button("CSV", sales.to_csv(index=False), f"system_report_{d1}_{d2}.csv")
 
     elif page == "Settings":
         st.header("System Settings")
@@ -1110,87 +537,9 @@ elif st.session_state.role == "location_admin":
     if page == "Location Dashboard":
         st.header(f"{loc_name} Dashboard")
         conn = get_conn()
-        n_ven = read_sql("SELECT COUNT(*) FROM location_vendors WHERE location_id=?", conn, params=(loc_id,)).iloc[0,0]
+        n_ven = pd.read_sql("SELECT COUNT(*) FROM location_vendors WHERE location_id=?", conn, params=(loc_id,)).iloc[0,0]
         conn.close()
         st.metric("Vendors at this location", n_ven)
-
-    elif page == "Location Information":
-        st.header(f"{loc_name} — Location Information")
-        loc = read_sql("SELECT * FROM locations WHERE id=?", get_conn(), params=(loc_id,))
-        if not loc.empty:
-            l = loc.iloc[0]
-            with st.form("edit_location"):
-                name = st.text_input("Location Name", value=l["name"])
-                address = st.text_area("Address", value=l["address"] or "")
-                phone = st.text_input("Phone", value=l["phone"] or "")
-                email = st.text_input("Email", value=l["email"] or "")
-                website = st.text_input("Website", value=l["website"] or "")
-                st.markdown("**Location Administrator**")
-                admin_name = st.text_input("Admin Name", value=l["admin_name"] or "")
-                admin_address = st.text_area("Admin Address", value=l["admin_address"] or "")
-                admin_phone = st.text_input("Admin Phone", value=l["admin_phone"] or "")
-                admin_email = st.text_input("Admin Email", value=l["admin_email"] or "")
-                admin_pin = st.text_input("Admin PIN", value=l["admin_pin"] or "1234")
-                
-                if st.form_submit_button("Save Changes", type="primary"):
-                    try:
-                        conn = get_conn()
-                        conn.execute("""UPDATE locations SET 
-                            name=?, address=?, phone=?, email=?, website=?,
-                            admin_name=?, admin_address=?, admin_phone=?, admin_email=?, admin_pin=?
-                            WHERE id=?""",
-                            (name, address, phone, email, website or None,
-                             admin_name, admin_address, admin_phone, admin_email, admin_pin, loc_id))
-                        conn.commit()
-                        conn.close()
-                        st.session_state.location_name = name
-                        st.success("Location information updated.")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Error saving: {e}")
-        
-        # Schedule editor
-        st.markdown("---")
-        st.subheader("Hours of Operation")
-        import json
-        days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
-        current_sched = {}
-        if l.get("schedule"):
-            try:
-                current_sched = json.loads(l["schedule"])
-            except:
-                current_sched = {}
-        
-        with st.form("schedule_form"):
-            sched = {}
-            for day in days:
-                col1, col2, col3 = st.columns([2, 1, 1])
-                with col1:
-                    closed = st.checkbox(f"{day} Closed", value=not current_sched.get(day, {}).get("open"), key=f"cl_{day}")
-                with col2:
-                    open_t = st.time_input("Open", value=None, key=f"op_{day}", disabled=closed)
-                with col3:
-                    close_t = st.time_input("Close", value=None, key=f"clt_{day}", disabled=closed)
-                if not closed and open_t and close_t:
-                    sched[day] = {"open": open_t.strftime("%H:%M"), "close": close_t.strftime("%H:%M")}
-                else:
-                    sched[day] = {"open": None, "close": None}
-            if st.form_submit_button("Save Schedule"):
-                conn = get_conn()
-                conn.execute("UPDATE locations SET schedule=? WHERE id=?", (json.dumps(sched), loc_id))
-                conn.commit()
-                conn.close()
-                st.success("Schedule saved.")
-                st.rerun()
-        
-        # Show current status
-        status = is_open_now(l.get("schedule"))
-        if status is True:
-            st.success("Currently Open")
-        elif status is False:
-            st.error("Currently Closed")
-        else:
-            st.info("No schedule set")
 
     elif page == "Vendors":
         st.header(f"{loc_name} — Vendors")
@@ -1198,21 +547,20 @@ elif st.session_state.role == "location_admin":
         with tab1:
             mode = st.radio("Add", ["New Vendor", "Existing Vendor from any location"])
             if mode == "New Vendor":
-                with st.form("new_v", clear_on_submit=True):
+                with st.form("new_v"):
                     name = st.text_input("Vendor / Business Name*")
                     company_name = st.text_input("Company Name")
                     contact_name = st.text_input("Contact Person")
                     phone = st.text_input("Phone")
-                    website = st.text_input("Website")
                     address = st.text_area("Address")
                     fee = st.number_input("Marketing Fee %", 0.0, 50.0, 10.0)
                     pin = st.text_input("Vendor PIN", value="1234")
                     if st.form_submit_button("Create & Add") and name:
                         conn = get_conn()
                         c = conn.cursor()
-                        c.execute("""INSERT INTO vendors (name, company_name, contact_name, phone, address, fee_percent, pin, website)
-                                     VALUES (?,?,?,?,?,?,?,?)""",
-                                  (name, company_name, contact_name, phone, address, fee, pin, website or None))
+                        c.execute("""INSERT INTO vendors (name, company_name, contact_name, phone, address, fee_percent, pin)
+                                     VALUES (?,?,?,?,?,?,?)""",
+                                  (name, company_name, contact_name, phone, address, fee, pin))
                         vid = c.lastrowid
                         c.execute("INSERT INTO location_vendors (location_id, vendor_id, fee_percent, pin) VALUES (?,?,?,?)",
                                   (loc_id, vid, fee, pin))
@@ -1221,7 +569,7 @@ elif st.session_state.role == "location_admin":
                         st.success("Vendor created and added to this location.")
                         st.rerun()
             else:
-                existing = read_sql("SELECT id, name FROM vendors", get_conn())
+                existing = pd.read_sql("SELECT id, name FROM vendors", get_conn())
                 if not existing.empty:
                     sel_v = st.selectbox("Select Vendor", existing["name"].tolist())
                     fee = st.number_input("Fee % for this location", 0.0, 50.0, 10.0)
@@ -1239,7 +587,7 @@ elif st.session_state.role == "location_admin":
                         except:
                             st.error("Already at this location.")
         with tab2:
-            curr = read_sql("""
+            curr = pd.read_sql("""
                 SELECT v.name, lv.fee_percent, lv.pin
                 FROM location_vendors lv JOIN vendors v ON lv.vendor_id=v.id
                 WHERE lv.location_id=?
@@ -1248,192 +596,23 @@ elif st.session_state.role == "location_admin":
 
     elif page == "All Inventory":
         st.header(f"{loc_name} — Inventory")
-        st.info("Adjust quantities for products at this location. Changes are saved per location.")
-        
-        prods = read_sql("""
-            SELECT p.id as product_id, v.name as Vendor, p.name as Product, p.price, p.barcode,
+        st.info("Inventory is tracked per location. Products appear once a vendor is added and products are created.")
+        # Simplified view for now
+        prods = pd.read_sql("""
+            SELECT v.name as Vendor, p.name as Product, p.price, p.barcode,
                    COALESCE(li.inventory, 0) as inventory
             FROM location_vendors lv
             JOIN vendors v ON lv.vendor_id=v.id
             JOIN products p ON p.vendor_id=v.id
             LEFT JOIN location_inventory li ON li.product_id=p.id AND li.location_id=?
             WHERE lv.location_id=?
-            ORDER BY v.name, p.name
         """, get_conn(), params=(loc_id, loc_id))
-        
-        if prods.empty:
-            st.info("No products yet. Add vendors and have them create products.")
-        else:
-            st.dataframe(prods[["Vendor", "Product", "price", "barcode", "inventory"]], use_container_width=True)
-            
-            st.subheader("Adjust Inventory")
-            for _, row in prods.iterrows():
-                col1, col2, col3 = st.columns([3, 1, 1])
-                with col1:
-                    st.write(f"**{row['Product']}** ({row['Vendor']})")
-                with col2:
-                    new_qty = st.number_input("Qty", value=int(row["inventory"]), min_value=0, key=f"qty_{row['product_id']}")
-                with col3:
-                    if st.button("Save", key=f"save_{row['product_id']}"):
-                        conn = get_conn()
-                        conn.execute("""INSERT INTO location_inventory (location_id, product_id, inventory)
-                                        VALUES (?, ?, ?)
-                                        ON CONFLICT(location_id, product_id) DO UPDATE SET inventory=?""",
-                                     (loc_id, int(row["product_id"]), new_qty, new_qty))
-                        conn.commit()
-                        conn.close()
-                        st.success("Updated")
-                        st.rerun()
+        st.dataframe(prods, use_container_width=True)
 
     elif page == "Checkout / POS":
         st.header(f"{loc_name} — Checkout")
-        
-        if "cart" not in st.session_state:
-            st.session_state.cart = []
-        
-        barcode_input = st.text_input("Scan or type barcode", key="loc_barcode")
-        if barcode_input:
-            prod = read_sql("""
-                SELECT p.id, p.name, p.price, p.vendor_id, v.name as vendor_name,
-                       COALESCE(li.inventory, 0) as inventory
-                FROM products p
-                JOIN vendors v ON p.vendor_id = v.id
-                JOIN location_vendors lv ON lv.vendor_id = v.id AND lv.location_id = ?
-                LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
-                WHERE p.barcode = ?
-            """, get_conn(), params=(loc_id, loc_id, barcode_input.strip()))
-            
-            if not prod.empty:
-                p = prod.iloc[0]
-                if p.inventory > 0:
-                    existing = next((i for i in st.session_state.cart if i["product_id"] == p.id), None)
-                    if existing:
-                        if existing["qty"] < p.inventory:
-                            existing["qty"] += 1
-                    else:
-                        st.session_state.cart.append({
-                            "product_id": int(p.id), "name": p.name, "price": float(p.price),
-                            "qty": 1, "vendor_id": int(p.vendor_id), "vendor_name": p.vendor_name
-                        })
-                    st.success(f"Added {p.name}")
-                    st.rerun()
-                else:
-                    st.error(f"{p.name} is out of stock at this location")
-            else:
-                st.error("Product not found at this location")
-        
-        if st.session_state.cart:
-            cart_df = pd.DataFrame(st.session_state.cart)
-            cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
-            st.dataframe(cart_df[["vendor_name", "name", "qty", "price", "line_total"]], use_container_width=True)
-            total = cart_df["line_total"].sum()
-            st.metric("Total", f"${total:.2f}")
-            
-            payment_method = st.selectbox("Payment Method", ["Cash", "Card", "Other"])
-            amount_tendered = 0.0
-            if payment_method == "Cash":
-                amount_tendered = st.number_input("Amount Tendered", min_value=0.0, value=float(total), step=0.25)
-                change = max(0.0, amount_tendered - total)
-                if amount_tendered >= total:
-                    st.success(f"Change Due: ${change:.2f}")
-                else:
-                    st.warning(f"Still owed: ${total - amount_tendered:.2f}")
-            
-            can_complete = (payment_method != "Cash") or (amount_tendered >= total)
-            col1, col2 = st.columns(2)
-            with col1:
-                if st.button("Complete Sale", type="primary", disabled=not can_complete):
-                    conn = get_conn()
-                    c = conn.cursor()
-                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)",
-                              (loc_id, total, payment_method))
-                    sale_id = c.lastrowid
-                    for item in st.session_state.cart:
-                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
-                                     VALUES (?,?,?,?,?,?)""",
-                                  (sale_id, item["product_id"], item["vendor_id"], item["qty"], item["price"], item["price"]*item["qty"]))
-                        # Deduct from location inventory
-                        c.execute("""UPDATE location_inventory SET inventory = inventory - ? 
-                                     WHERE location_id=? AND product_id=?""",
-                                  (item["qty"], loc_id, item["product_id"]))
-                    conn.commit()
-                    conn.close()
-                    
-                    # Build receipt data
-                    st.session_state.last_receipt = {
-                        "sale_id": sale_id,
-                        "total": total,
-                        "payment_method": payment_method,
-                        "items": st.session_state.cart.copy(),
-                        "location_name": loc_name,
-                        "location_id": loc_id
-                    }
-                    st.session_state.cart = []
-                    st.rerun()
-            with col2:
-                if st.button("Clear Cart"):
-                    st.session_state.cart = []
-                    st.rerun()
-        else:
-            st.info("Scan a barcode to begin.")
-        
-        # Show receipt if one was just completed
-        if "last_receipt" in st.session_state and st.session_state.last_receipt:
-            rec = st.session_state.last_receipt
-            loc_info = read_sql("SELECT address, website FROM locations WHERE id=?", get_conn(), params=(rec["location_id"],))
-            address = loc_info.iloc[0]["address"] if not loc_info.empty else ""
-            website = loc_info.iloc[0]["website"] if not loc_info.empty else ""
-            
-            st.markdown("---")
-            st.markdown("<h3 style='text-align:center;'>Pick Up Receipt</h3>", unsafe_allow_html=True)
-            
-            # Side-by-side header: small logo + name on left, larger location on right
-            col_l, col_r = st.columns([1, 2])
-            with col_l:
-                try:
-                    st.image("logo_circular.jpg", width=60)
-                except:
-                    pass
-                st.markdown("<p style='font-size:0.85rem; margin-top:4px;'>Fresh Market Montana</p>", unsafe_allow_html=True)
-            with col_r:
-                st.markdown(f"<h3 style='margin:0;'>{rec['location_name']}</h3>", unsafe_allow_html=True)
-                if address:
-                    st.markdown(address)
-                if website:
-                    st.markdown(website)
-            
-            st.markdown("---")
-            
-            # Group items by vendor
-            items = rec["items"]
-            vendors = {}
-            for item in items:
-                v = item["vendor_name"]
-                if v not in vendors:
-                    vendors[v] = []
-                vendors[v].append(item)
-            
-            grand_total = 0.0
-            for vendor, vitems in vendors.items():
-                st.markdown(f"**{vendor}**")
-                vsub = 0.0
-                for it in vitems:
-                    line = it["price"] * it["qty"]
-                    vsub += line
-                    st.write(f"{it['name']}  ×{it['qty']}  @ ${it['price']:.2f}  =  ${line:.2f}")
-                st.markdown(f"Vendor Subtotal: **${vsub:.2f}**")
-                st.markdown("")
-                grand_total += vsub
-            
-            st.markdown("---")
-            st.markdown(f"**Total: ${grand_total:.2f}**")
-            st.markdown(f"Payment: {rec['payment_method']}")
-            st.markdown("---")
-            st.markdown(f"Thank you for stopping by {rec['location_name']}")
-            
-            if st.button("Close Receipt"):
-                st.session_state.last_receipt = None
-                st.rerun()
+        st.info("Checkout uses location-specific inventory.")
+        # Reuse similar cart logic; full implementation continues below in shared section if needed
 
     elif page == "Settlements & Payments":
         st.header(f"{loc_name} — Settlements")
@@ -1441,44 +620,17 @@ elif st.session_state.role == "location_admin":
 
     elif page == "Reports":
         st.header(f"{loc_name} — Reports")
-        st.caption(f"Location: {loc_name}  |  Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
-        
-        d1 = st.date_input("From", date.today()-timedelta(days=30), key="rep_from")
-        d2 = st.date_input("To", date.today(), key="rep_to")
-        
-        sales = read_sql("""
-            SELECT s.sale_date as DateTime, l.name as Location,
-                   p.name as Product, v.name as Vendor, si.quantity as Qty,
-                   si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
-            FROM sale_items si
-            JOIN sales s ON si.sale_id = s.id
-            JOIN products p ON si.product_id = p.id
-            JOIN vendors v ON si.vendor_id = v.id
-            JOIN locations l ON s.location_id = l.id
-            WHERE s.location_id = ? AND date(s.sale_date) BETWEEN ? AND ?
-            ORDER BY s.sale_date DESC
-        """, get_conn(), params=(loc_id, d1.isoformat(), d2.isoformat()))
-        
-        if sales.empty:
-            st.info("No sales in this period.")
-        else:
-            st.dataframe(sales, use_container_width=True)
-            st.metric("Total Sales", f"${sales['Total'].sum():.2f}")
-            col1, col2 = st.columns(2)
-            with col1:
-                st.download_button("Excel", to_excel(sales), f"sales_{loc_name}_{d1}_{d2}.xlsx")
-            with col2:
-                st.download_button("CSV", sales.to_csv(index=False), f"sales_{loc_name}_{d1}_{d2}.csv")
+        st.info("Location-scoped reports.")
 
-# ==================== OLD BLOCK (disabled so vendor pages work) ====================
-elif False:  # was: st.session_state.role in ("vendor", "customer")
+# ==================== VENDOR & CUSTOMER (unchanged structure, scoped where possible) ====================
+elif st.session_state.role in ("vendor", "customer"):
     if page == "Dashboard":
         st.header("Admin Dashboard")
         conn = get_conn()
-        vendors_count = read_sql("SELECT COUNT(*) as c FROM vendors", conn).iloc[0,0]
-        products_count = read_sql("SELECT COUNT(*) as c FROM products", conn).iloc[0,0]
-        total_inv = read_sql("SELECT SUM(inventory) as s FROM products", conn).iloc[0,0] or 0
-        today_sales = read_sql("SELECT COALESCE(SUM(total_amount),0) as s FROM sales WHERE date(sale_date)=date('now')", conn).iloc[0,0]
+        vendors_count = pd.read_sql("SELECT COUNT(*) as c FROM vendors", conn).iloc[0,0]
+        products_count = pd.read_sql("SELECT COUNT(*) as c FROM products", conn).iloc[0,0]
+        total_inv = pd.read_sql("SELECT SUM(inventory) as s FROM products", conn).iloc[0,0] or 0
+        today_sales = pd.read_sql("SELECT COALESCE(SUM(total_amount),0) as s FROM sales WHERE date(sale_date)=date('now')", conn).iloc[0,0]
         conn.close()
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Vendors", vendors_count)
@@ -1486,7 +638,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
         c3.metric("Total Units", int(total_inv))
         c4.metric("Today's Sales", f"${today_sales:.2f}")
         
-        low = read_sql("""
+        low = pd.read_sql("""
             SELECT v.name as Vendor, p.name as Product, p.inventory, p.barcode
             FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.inventory < 5 ORDER BY p.inventory
         """, get_conn())
@@ -1520,7 +672,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
                     except sqlite3.IntegrityError:
                         st.error("Name exists.")
         
-        vendors = read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
+        vendors = pd.read_sql("""SELECT id, name, company_name, contact_name, phone, address, 
                                  fee_percent, pin, stripe_account_id FROM vendors""", get_conn())
         if not vendors.empty:
             st.dataframe(vendors[["name","company_name","contact_name","phone","fee_percent"]], use_container_width=True)
@@ -1547,7 +699,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
 
     elif page == "All Inventory":
         st.header("All Inventory")
-        prods = read_sql("""
+        prods = pd.read_sql("""
             SELECT p.id, v.name as Vendor, p.name as Product, p.price, p.inventory, p.barcode, p.category
             FROM products p JOIN vendors v ON p.vendor_id=v.id ORDER BY v.name, p.name
         """, get_conn())
@@ -1573,7 +725,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
             st.session_state.cart = []
         barcode_input = st.text_input("Scan or type barcode")
         if barcode_input:
-            prod = read_sql("""
+            prod = pd.read_sql("""
                 SELECT p.id, p.name, p.price, p.inventory, p.vendor_id, v.name as vendor_name
                 FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.barcode=?
             """, get_conn(), params=(barcode_input,))
@@ -1622,7 +774,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
         st.header("Settlements & Stripe Payouts")
         d1 = st.date_input("From", date.today()-timedelta(days=7))
         d2 = st.date_input("To", date.today())
-        settlements = read_sql("""
+        settlements = pd.read_sql("""
             SELECT v.name as Vendor, v.fee_percent, v.stripe_account_id,
                    SUM(si.line_total) as Gross_Sales, SUM(si.quantity) as Items_Sold
             FROM sale_items si JOIN sales s ON si.sale_id=s.id JOIN vendors v ON si.vendor_id=v.id
@@ -1666,7 +818,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
         with tab1:
             d1 = st.date_input("From", date.today()-timedelta(days=30), key="r1")
             d2 = st.date_input("To", date.today(), key="r2")
-            df = read_sql("""
+            df = pd.read_sql("""
                 SELECT v.name as Vendor, SUM(si.line_total) as Sales, SUM(si.quantity) as Units
                 FROM sale_items si JOIN sales s ON si.sale_id=s.id JOIN vendors v ON si.vendor_id=v.id
                 WHERE date(s.sale_date) BETWEEN ? AND ? GROUP BY v.id ORDER BY Sales DESC
@@ -1676,7 +828,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
                 st.bar_chart(df.set_index("Vendor")["Sales"])
                 st.download_button("Excel", to_excel(df), "sales_by_vendor.xlsx")
         with tab2:
-            df = read_sql("""
+            df = pd.read_sql("""
                 SELECT v.name as Vendor, p.name as Product, SUM(si.quantity) as Units_Sold,
                        SUM(si.line_total) as Revenue, p.inventory as Current_Stock
                 FROM sale_items si JOIN products p ON si.product_id=p.id JOIN vendors v ON p.vendor_id=v.id
@@ -1685,7 +837,7 @@ elif False:  # was: st.session_state.role in ("vendor", "customer")
             st.dataframe(df, use_container_width=True)
             st.download_button("Excel", to_excel(df), "product_performance.xlsx")
         with tab3:
-            df = read_sql("""
+            df = pd.read_sql("""
                 SELECT p.name as Product, v.name as Vendor, il.change_qty, il.reason, il.notes, il.timestamp
                 FROM inventory_log il JOIN products p ON il.product_id=p.id JOIN vendors v ON p.vendor_id=v.id
                 ORDER BY il.timestamp DESC LIMIT 200
@@ -1716,7 +868,7 @@ elif st.session_state.role == "vendor":
     
     if page == "My Inventory":
         st.header(f"{vname} — Inventory")
-        prods = read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
+        prods = pd.read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
                             get_conn(), params=(vid,))
         if not prods.empty:
             st.dataframe(prods, use_container_width=True)
@@ -1732,313 +884,33 @@ elif st.session_state.role == "vendor":
             st.info("No products yet.")
 
     elif page == "Add / Edit Products":
-        st.header(f"{vname} — Add / Edit Products")
+        st.title("ADD / EDIT PRODUCTS")
+        st.write("PAGE IS WORKING")
+        st.write(f"Vendor name: {vname}")
+        st.write(f"Vendor ID: {vid}")
         
-        st.subheader("Add New Product")
-        st.caption("Products are created here. Inventory quantities are set at each location. Categories are managed by the System Manager.")
-        with st.form("add_product", clear_on_submit=True):
-            name = st.text_input("Product Name")
-            price = st.number_input("Price", min_value=0.01, value=5.0, step=0.25)
-            initial_inv = st.number_input("Initial Vendor Inventory", min_value=0, value=0, step=1, help="This is your stock. You must have inventory here before you can deliver to a location.")
-            cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
-            cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
-            category = st.selectbox("Category", cat_options)
-            
-            if st.form_submit_button("Add Product", type="primary"):
-                if name:
-                    bc = generate_barcode()
-                    try:
-                        conn = get_conn()
-                        c = conn.cursor()
-                        c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category) VALUES (?,?,?,?,?,?)",
-                                  (vid, name, price, bc, initial_inv, category or None))
-                        conn.commit()
-                        conn.close()
-                        st.success(f"Added {name} — Barcode: {bc}")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Error adding product: {e}")
-                else:
-                    st.warning("Please enter a product name.")
+        name = st.text_input("Product Name")
+        if st.button("Add"):
+            st.write(f"Would add: {name}")
         
-        st.markdown("---")
-        st.subheader("Import Products from Excel")
-        st.caption("Upload an Excel file with columns: Name, Price, Category (optional), Barcode (optional). Inventory is set later at each location. Missing barcodes will be auto-generated.")
-        
-        uploaded = st.file_uploader("Choose Excel file", type=["xlsx", "xls"], key="product_import")
-        if uploaded and st.button("Import Products"):
-            try:
-                df = pd.read_excel(uploaded)
-                # Normalize column names
-                df.columns = [c.strip().lower() for c in df.columns]
-                
-                required = ["name", "price"]
-                if not all(c in df.columns for c in required):
-                    st.error("Excel must contain at least 'Name' and 'Price' columns.")
-                else:
-                    added = 0
-                    conn = get_conn()
-                    c = conn.cursor()
-                    for _, row in df.iterrows():
-                        name = str(row.get("name", "")).strip()
-                        if not name:
-                            continue
-                        price = float(row.get("price", 0))
-                        category = str(row.get("category", "")).strip() or None
-                        barcode = str(row.get("barcode", "")).strip()
-                        if not barcode or barcode.lower() == "nan":
-                            barcode = generate_barcode()
-                        
-                        try:
-                            c.execute("""INSERT INTO products (vendor_id, name, price, barcode, inventory, category)
-                                         VALUES (?,?,?,?,?,?)""",
-                                      (vid, name, price, barcode, 0, category))
-                            pid = c.lastrowid
-                            if qty:
-                                log_inventory_change(pid, qty, "Excel import")
-                            added += 1
-                        except sqlite3.IntegrityError:
-                            # Barcode collision — generate a new one and retry once
-                            barcode = generate_barcode()
-                            c.execute("""INSERT INTO products (vendor_id, name, price, barcode, inventory, category)
-                                         VALUES (?,?,?,?,?,?)""",
-                                      (vid, name, price, barcode, qty, category))
-                            added += 1
-                    conn.commit()
-                    conn.close()
-                    st.success(f"Imported {added} product(s).")
-                    st.rerun()
-            except Exception as e:
-                st.error(f"Import failed: {e}")
-        
-        st.markdown("---")
-        st.subheader("Existing Products")
-        
-        prods = read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
-                            get_conn(), params=(vid,))
-        
-        if prods.empty:
-            st.info("No products yet.")
-        else:
-            st.dataframe(prods[["name", "price", "inventory", "category", "barcode"]], use_container_width=True)
-            for _, row in prods.iterrows():
-                with st.expander(f"{row['name']} — ${row['price']:.2f}"):
-                    new_price = st.number_input("Price", value=float(row['price']), min_value=0.01, key=f"p_{row['id']}")
-                    cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
-                    cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
-                    current = row['category'] if row['category'] in cat_options else ""
-                    new_cat = st.selectbox("Category", cat_options, index=cat_options.index(current) if current else 0, key=f"c_{row['id']}")
-                    adj = st.number_input("Adjust Inventory (+/-)", value=0, step=1, key=f"a_{row['id']}")
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        if st.button("Save", key=f"s_{row['id']}"):
-                            conn = get_conn()
-                            conn.execute("UPDATE products SET price=?, category=?, inventory=inventory+? WHERE id=?",
-                                         (new_price, new_cat, adj, int(row['id'])))
-                            conn.commit()
-                            conn.close()
-                            if adj:
-                                log_inventory_change(int(row['id']), adj, "Adjustment", "")
-                            st.success("Saved")
-                            st.rerun()
-                    with col2:
-                        if st.button("Delete", key=f"d_{row['id']}"):
-                            conn = get_conn()
-                            conn.execute("DELETE FROM products WHERE id=?", (int(row['id']),))
-                            conn.commit()
-                            conn.close()
-                            st.success("Deleted")
-                            st.rerun()
-
-    elif page == "Deliver to Location":
-        st.header(f"{vname} — Deliver to Location")
-        st.write("Select a location, enter delivery quantities, and save to add stock.")
-        
-        # Locations this vendor is linked to
-        locs = read_sql("""
-            SELECT l.id, l.name 
-            FROM locations l
-            JOIN location_vendors lv ON lv.location_id = l.id
-            WHERE lv.vendor_id = ?
-        """, get_conn(), params=(vid,))
-        
-        if locs.empty:
-            st.info("You are not linked to any locations yet. Ask a Location Admin to add you.")
-        else:
-            sel_loc = st.selectbox("Select Location", locs["name"].tolist())
-            loc_row = locs[locs.name == sel_loc].iloc[0]
-            selected_loc_id = int(loc_row.id)
-            
-            prods = read_sql("""
-                SELECT p.id, p.name, p.price, p.barcode, p.inventory as vendor_qty,
-                       COALESCE(li.inventory, 0) as current_qty
-                FROM products p
-                LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
-                WHERE p.vendor_id = ?
-                ORDER BY p.name
-            """, get_conn(), params=(selected_loc_id, vid))
-            
-            if prods.empty:
-                st.info("You have no products yet. Add products first.")
-            else:
-                st.subheader(f"Delivery to {sel_loc}")
-                st.caption("You can only deliver up to the quantity in your vendor inventory. Delivery reduces your vendor stock and adds it to the location.")
-                deliveries = {}
-                for _, row in prods.iterrows():
-                    col1, col2, col3, col4 = st.columns([3, 1, 1, 1])
-                    with col1:
-                        st.write(f"**{row['name']}**")
-                    with col2:
-                        st.write(f"Vendor: {int(row['vendor_qty'] or 0)}")
-                    with col3:
-                        st.write(f"At location: {int(row['current_qty'])}")
-                    with col4:
-                        max_del = int(row['vendor_qty'] or 0)
-                        deliveries[row['id']] = st.number_input(
-                            "Deliver", min_value=0, max_value=max_del, value=0, step=1, key=f"del_{row['id']}"
-                        )
-                
-                if st.button("Save Delivery", type="primary"):
-                    conn = get_conn()
-                    c = conn.cursor()
-                    updated = 0
-                    errors = []
-                    for pid, qty in deliveries.items():
-                        if qty > 0:
-                            # Check vendor inventory
-                            vqty = read_sql("SELECT inventory FROM products WHERE id=?", conn, params=(pid,)).iloc[0,0] or 0
-                            if qty > vqty:
-                                errors.append(f"Not enough vendor stock for product ID {pid}")
-                                continue
-                            # Reduce vendor inventory
-                            c.execute("UPDATE products SET inventory = inventory - ? WHERE id=?", (qty, pid))
-                            # Add to location
-                            c.execute("""INSERT INTO location_inventory (location_id, product_id, inventory)
-                                         VALUES (?, ?, ?)
-                                         ON CONFLICT(location_id, product_id) DO UPDATE 
-                                         SET inventory = location_inventory.inventory + EXCLUDED.inventory""",
-                                      (selected_loc_id, pid, qty))
-                            log_inventory_change(pid, -qty, "Delivery to location", f"Location: {sel_loc}", conn)
-                            updated += 1
-                    conn.commit()
-                    conn.close()
-                    if errors:
-                        for e in errors:
-                            st.error(e)
-                    if updated:
-                        st.success(f"Delivery saved — {updated} product(s) moved to {sel_loc}.")
-                        st.rerun()
-                    elif not errors:
-                        st.warning("Enter a quantity greater than 0 for at least one product.")
-
-    elif page == "Predelivery Orders":
-        st.header(f"{vname} — Predelivery Orders")
-        orders = read_sql("""
-            SELECT id, order_number, customer_name, customer_email, requested_pickup_date, 
-                   confirmed_pickup_date, status, total
-            FROM predelivery_orders WHERE vendor_id = ? ORDER BY created_at DESC
-        """, get_conn(), params=(vid,))
-        if orders.empty:
-            st.info("No predelivery requests yet.")
-        else:
-            st.dataframe(orders, use_container_width=True)
-            sel = st.selectbox("Review Order", orders["order_number"].tolist())
-            orow = orders[orders.order_number == sel].iloc[0]
-            items = read_sql("""
-                SELECT pi.id, p.name, pi.quantity, pi.unit_price
-                FROM predelivery_items pi JOIN products p ON pi.product_id = p.id
-                WHERE pi.order_id = ?
-            """, get_conn(), params=(int(orow.id),))
-            st.subheader(f"Order {sel}")
-            st.write(f"Customer: {orow.customer_name} ({orow.customer_email})")
-            st.write(f"Requested pickup: {orow.requested_pickup_date}")
-            st.write(f"Status: {orow.status}")
-            if not items.empty:
-                st.dataframe(items, use_container_width=True)
-            if st.button("Resend Approval Email"):
-                path = "/etc/secrets/..2026_12_02_19_10_36.3280129542/secrets.toml"
-                exists = os.path.exists(path)
-                cfg = get_smtp_config()
-                st.caption(f"Exact path exists: {exists} | SMTP: {bool(cfg.get('server'))} | Server: {cfg.get('server') or 'MISSING'} | Error: {cfg.get('error','')}")
-                approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
-                pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
-                item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
-                body = f"""Your predelivery order {orow.order_number} has been reviewed.
-
-Confirmed pickup date: {pickup}
-
-Items:
-{chr(10).join(item_lines)}
-
-Please approve within 24 hours: {approval_link}
-
-This is a custom request. No refunds.
-"""
-                ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
-                if ok:
-                    st.success(f"Approval email sent to {orow.customer_email}")
-                else:
-                    st.error(f"Email failed: {msg}")
-                    st.info(f"Approval link: {approval_link}")
-
-            if orow.status == "Requested":
-                pickup_val = orow.requested_pickup_date
-                if isinstance(pickup_val, str):
-                    pickup_val = date.fromisoformat(pickup_val)
-                new_date = st.date_input("Confirmed Pickup Date", value=pickup_val)
-                if st.button("Confirm & Notify"):
-                    conn = get_conn()
-                    conn.execute("""UPDATE predelivery_orders SET status='Vendor Reviewed', 
-                                    confirmed_pickup_date=?, vendor_reviewed_at=CURRENT_TIMESTAMP WHERE id=?""",
-                                 (new_date.isoformat(), int(orow.id)))
-                    conn.commit()
-                    conn.close()
-                    st.success("Order updated.")
-                    st.warning("Production / Delivery Required")
-                    item_lines = []
-                    for _, it in items.iterrows():
-                        line = f"{it['name']}: {int(it.quantity)} required to be produced and/or delivered to the location before this order can be confirmed for pickup."
-                        st.write(f"**{it['name']}**: {int(it.quantity)} required...")
-                        item_lines.append(line)
-                    # Email to customer
-                    approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
-                    body = f"""Your predelivery order {orow.order_number} has been reviewed.
-
-Confirmed pickup date: {new_date.isoformat()}
-
-Items:
-{chr(10).join(item_lines)}
-
-Please approve within 24 hours: {approval_link}
-
-This is a custom request. No refunds. Orders expire one day after the confirmed pickup date.
-"""
-                    ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
-                    if ok:
-                        st.success(f"Approval email sent to {orow.customer_email}")
-                    else:
-                        st.info(f"Email not sent ({msg}). Approval link: {approval_link}")
-                    st.rerun()
+        st.write("---")
+        st.write("Existing products will appear here")
 
     elif page == "My Sales Report":
         st.header(f"{vname} — Sales")
         d1 = st.date_input("From", date.today()-timedelta(days=30))
         d2 = st.date_input("To", date.today())
-        sales = read_sql("""
-            SELECT s.sale_date as DateTime, l.name as Location,
-                   p.name as Product, si.quantity as Qty,
-                   si.unit_price as Price, si.line_total as Total, s.payment_method as Payment
-            FROM sale_items si 
-            JOIN sales s ON si.sale_id=s.id 
-            JOIN products p ON si.product_id=p.id
-            JOIN locations l ON s.location_id = l.id
+        sales = pd.read_sql("""
+            SELECT date(s.sale_date) as Date, p.name as Product, si.quantity as Qty,
+                   si.unit_price as Price, si.line_total as Total
+            FROM sale_items si JOIN sales s ON si.sale_id=s.id JOIN products p ON si.product_id=p.id
             WHERE si.vendor_id=? AND date(s.sale_date) BETWEEN ? AND ?
             ORDER BY s.sale_date DESC
         """, get_conn(), params=(vid, d1.isoformat(), d2.isoformat()))
         if not sales.empty:
             st.dataframe(sales, use_container_width=True)
             total = sales["Total"].sum()
-            fee_pct = read_sql("SELECT fee_percent FROM vendors WHERE id=?", get_conn(), params=(vid,)).iloc[0,0]
+            fee_pct = pd.read_sql("SELECT fee_percent FROM vendors WHERE id=?", get_conn(), params=(vid,)).iloc[0,0]
             fee = total * (fee_pct/100)
             net = total - fee
             c1,c2,c3 = st.columns(3)
@@ -2055,93 +927,38 @@ This is a custom request. No refunds. Orders expire one day after the confirmed 
 
 # ==================== CUSTOMER CHECKOUT ====================
 elif st.session_state.role == "customer":
-    # Handle return from Stripe Checkout
-    qp = st.query_params
-    if qp.get("payment") == "success" and st.session_state.get("pending_checkout"):
-        pending = st.session_state.pending_checkout
-        stripe_key = get_setting("stripe_secret_key")
-        if stripe_key:
-            stripe.api_key = stripe_key
-            try:
-                sess = stripe.checkout.Session.retrieve(pending["session_id"])
-                if sess.payment_status == "paid":
-                    conn = get_conn()
-                    c = conn.cursor()
-                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)",
-                              (pending["location_id"], pending["total"], "Card"))
-                    sale_id = c.lastrowid
-                    for item in pending["cart"]:
-                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
-                                     VALUES (?,?,?,?,?,?)""",
-                                  (sale_id, item["product_id"], item["vendor_id"], item["qty"], item["price"], item["price"]*item["qty"]))
-                        c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
-                                  (item["qty"], pending["location_id"], item["product_id"]))
-                    conn.commit()
-                    conn.close()
-                    st.success(f"Payment received. Purchase #{sale_id} for ${pending['total']:.2f} completed.")
-                    st.session_state.cart = []
-                    st.session_state.pending_checkout = None
-                    st.query_params.clear()
-                    st.balloons()
-                    st.rerun()
-            except Exception as e:
-                st.error(f"Could not confirm payment: {e}")
-    
-    st.header("Checkout")
-    loc_name = st.session_state.get("location_name", "")
-    if loc_name:
-        st.subheader(loc_name)
-    st.caption("Scan a barcode or type it below to add items.")
+    st.header("Farm Fresh Montana — Checkout")
+    st.markdown("Scan or type product barcodes to add items to your order.")
     
     if "cart" not in st.session_state:
         st.session_state.cart = []
     
-    barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
+    barcode_input = st.text_input("Scan or type barcode", key="cust_barcode")
     if barcode_input:
-        loc_id = st.session_state.get("location_id")
-        if not loc_id:
-            st.error("No location selected.")
-        else:
-            prod = read_sql("""
-                SELECT p.id, p.name, p.price, p.vendor_id, v.name as vendor_name,
-                       COALESCE(li.inventory, 0) as inventory
-                FROM products p
-                JOIN vendors v ON p.vendor_id = v.id
-                JOIN location_vendors lv ON lv.vendor_id = v.id AND lv.location_id = ?
-                LEFT JOIN location_inventory li ON li.product_id = p.id AND li.location_id = ?
-                WHERE p.barcode = ?
-            """, get_conn(), params=(loc_id, loc_id, barcode_input.strip()))
-            
-            if not prod.empty and prod.iloc[0].inventory > 0:
-                p = prod.iloc[0]
-                existing = next((i for i in st.session_state.cart if i["product_id"]==p.id), None)
-                if existing:
-                    if existing["qty"] < p.inventory:
-                        existing["qty"] += 1
-                else:
-                    st.session_state.cart.append({
-                        "product_id": int(p.id), "name": p.name, "price": float(p.price),
-                        "qty": 1, "vendor_id": int(p.vendor_id), "vendor_name": p.vendor_name
-                    })
-                st.success(f"Added {p.name}")
-                st.rerun()
+        prod = pd.read_sql("""
+            SELECT p.id, p.name, p.price, p.inventory, p.vendor_id, v.name as vendor_name
+            FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.barcode=?
+        """, get_conn(), params=(barcode_input,))
+        if not prod.empty and prod.iloc[0].inventory > 0:
+            p = prod.iloc[0]
+            existing = next((i for i in st.session_state.cart if i["product_id"]==p.id), None)
+            if existing:
+                if existing["qty"] < p.inventory:
+                    existing["qty"] += 1
             else:
-                st.error("Not found or out of stock at this location")
+                st.session_state.cart.append({
+                    "product_id": int(p.id), "name": p.name, "price": float(p.price),
+                    "qty": 1, "vendor_id": int(p.vendor_id), "vendor_name": p.vendor_name
+                })
+            st.success(f"Added {p.name}")
+            st.rerun()
+        else:
+            st.error("Not found or out of stock")
     
     if st.session_state.cart:
-        st.markdown("---")
-        st.subheader("Your Order")
         cart_df = pd.DataFrame(st.session_state.cart)
         cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
-        
-        # Group by vendor for cleaner display
-        for vendor in cart_df["vendor_name"].unique():
-            st.markdown(f"**{vendor}**")
-            vdf = cart_df[cart_df.vendor_name == vendor]
-            st.dataframe(vdf[["name","qty","price","line_total"]].rename(columns={
-                "name": "Item", "qty": "Qty", "price": "Price", "line_total": "Total"
-            }), use_container_width=True, hide_index=True)
-        
+        st.dataframe(cart_df[["vendor_name","name","qty","price","line_total"]], use_container_width=True)
         total = cart_df["line_total"].sum()
         st.metric("Total Due", f"${total:.2f}")
         
@@ -2161,64 +978,27 @@ elif st.session_state.role == "customer":
         col1, col2 = st.columns(2)
         with col1:
             can_complete = (payment_method != "Cash") or (amount_tendered >= total)
-            if payment_method == "Card":
-                if st.button("Pay with Card", type="primary", use_container_width=True):
-                    stripe_key = get_setting("stripe_secret_key")
-                    if not stripe_key:
-                        st.error("Stripe is not configured. Ask the System Manager to add the Stripe Secret Key in Settings.")
-                    else:
-                        try:
-                            stripe.api_key = stripe_key
-                            line_items = []
-                            for item in st.session_state.cart:
-                                line_items.append({
-                                    "price_data": {
-                                        "currency": "usd",
-                                        "product_data": {"name": item["name"]},
-                                        "unit_amount": int(item["price"] * 100),
-                                    },
-                                    "quantity": item["qty"],
-                                })
-                            session = stripe.checkout.Session.create(
-                                payment_method_types=["card"],
-                                line_items=line_items,
-                                mode="payment",
-                                success_url=st.context.url + "?payment=success",
-                                cancel_url=st.context.url + "?payment=cancel",
-                            )
-                            st.session_state.pending_checkout = {
-                                "session_id": session.id,
-                                "cart": st.session_state.cart.copy(),
-                                "total": total,
-                                "location_id": st.session_state.get("location_id"),
-                            }
-                            st.markdown(f"[Click here to pay]({session.url})")
-                            st.info("After payment, return to this page to complete the sale.")
-                        except Exception as e:
-                            st.error(f"Could not start payment: {e}")
-            else:
-                if st.button("Complete Purchase", type="primary", use_container_width=True, disabled=not can_complete):
-                    conn = get_conn()
-                    c = conn.cursor()
-                    loc_id = st.session_state.get("location_id")
-                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)", 
-                              (loc_id, total, payment_method))
-                    sale_id = c.lastrowid
-                    for item in st.session_state.cart:
-                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
-                                     VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
-                                     item["qty"], item["price"], item["price"]*item["qty"]))
-                        c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
-                                  (item["qty"], loc_id, item["product_id"]))
-                        log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
-                    conn.commit()
-                    conn.close()
-                    st.success(f"Thank you! Purchase #{sale_id} for ${total:.2f} completed ({payment_method}).")
-                    if payment_method == "Cash" and change_due > 0:
-                        st.info(f"Please give customer **${change_due:.2f}** in change.")
-                    st.session_state.cart = []
-                    st.balloons()
-                    st.rerun()
+            if st.button("✅ Complete Purchase", type="primary", use_container_width=True, disabled=not can_complete):
+                conn = get_conn()
+                c = conn.cursor()
+                loc_id = st.session_state.get("location_id")
+                c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)", 
+                          (loc_id, total, payment_method))
+                sale_id = c.lastrowid
+                for item in st.session_state.cart:
+                    c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
+                                 VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
+                                 item["qty"], item["price"], item["price"]*item["qty"]))
+                    c.execute("UPDATE products SET inventory = inventory - ? WHERE id=?", (item["qty"], item["product_id"]))
+                    log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
+                conn.commit()
+                conn.close()
+                st.success(f"Thank you! Purchase #{sale_id} for ${total:.2f} completed ({payment_method}).")
+                if payment_method == "Cash" and change_due > 0:
+                    st.info(f"Please give customer **${change_due:.2f}** in change.")
+                st.session_state.cart = []
+                st.balloons()
+                st.rerun()
         with col2:
             if st.button("Clear Cart", use_container_width=True):
                 st.session_state.cart = []
@@ -2227,5 +1007,4 @@ elif st.session_state.role == "customer":
         st.info("Your cart is empty. Scan a product to begin.")
 
 st.sidebar.markdown("---")
-st.sidebar.caption(f"Database: {DB_MODE}")
 st.sidebar.caption("Barcode labels, PDF reports, Excel exports, and Stripe Connect structure included.")
