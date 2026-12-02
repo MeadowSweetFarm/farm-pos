@@ -1931,6 +1931,9 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if st.button("Resend Approval Email"):
+                # Debug: show if SMTP vars are visible
+                smtp_ok = bool(os.environ.get("SMTP_SERVER") and os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASS"))
+                st.caption(f"SMTP configured: {smtp_ok} | Server: {os.environ.get('SMTP_SERVER', 'MISSING')}")
                 approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                 pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
                 item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
