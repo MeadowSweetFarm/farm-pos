@@ -317,7 +317,29 @@ def is_open_now(schedule_json):
     except:
         return None
 
-def phone_link(phone):
+def send_email(to_email, subject, body):
+    """Send email via SMTP. Set SMTP_SERVER, SMTP_PORT, SMTP_USER, SMTP_PASS, FROM_EMAIL in Render environment variables."""
+    import smtplib
+    from email.mime.text import MIMEText
+    server = os.environ.get("SMTP_SERVER")
+    port = int(os.environ.get("SMTP_PORT", 587))
+    user = os.environ.get("SMTP_USER")
+    password = os.environ.get("SMTP_PASS")
+    from_email = os.environ.get("FROM_EMAIL", user)
+    if not server or not user or not password:
+        return False, "SMTP not configured"
+    try:
+        msg = MIMEText(body)
+        msg["Subject"] = subject
+        msg["From"] = from_email
+        msg["To"] = to_email
+        with smtplib.SMTP(server, port) as s:
+            s.starttls()
+            s.login(user, password)
+            s.send_message(msg)
+        return True, "Sent"
+    except Exception as e:
+        return False, str(e)
     if not phone:
         return ""
     clean = ''.join(c for c in str(phone) if c.isdigit() or c == '+')
@@ -1915,9 +1937,29 @@ elif st.session_state.role == "vendor":
                     conn.close()
                     st.success("Order updated.")
                     st.warning("Production / Delivery Required")
+                    item_lines = []
                     for _, it in items.iterrows():
-                        st.write(f"**{it['name']}**: {int(it.quantity)} required to be produced and/or delivered to the location before this order can be confirmed for pickup.")
-                    st.info("Customer will receive an approval link (email integration next).")
+                        line = f"{it['name']}: {int(it.quantity)} required to be produced and/or delivered to the location before this order can be confirmed for pickup."
+                        st.write(f"**{it['name']}**: {int(it.quantity)} required...")
+                        item_lines.append(line)
+                    # Email to customer
+                    approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
+                    body = f"""Your predelivery order {orow.order_number} has been reviewed.
+
+Confirmed pickup date: {new_date.isoformat()}
+
+Items:
+{chr(10).join(item_lines)}
+
+Please approve within 24 hours: {approval_link}
+
+This is a custom request. No refunds. Orders expire one day after the confirmed pickup date.
+"""
+                    ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
+                    if ok:
+                        st.success(f"Approval email sent to {orow.customer_email}")
+                    else:
+                        st.info(f"Email not sent ({msg}). Approval link: {approval_link}")
                     st.rerun()
 
     elif page == "My Sales Report":
