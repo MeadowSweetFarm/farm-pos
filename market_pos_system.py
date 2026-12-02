@@ -1930,6 +1930,28 @@ elif st.session_state.role == "vendor":
             st.write(f"Status: {orow.status}")
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
+            if st.button("Resend Approval Email"):
+                approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
+                pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
+                item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
+                body = f"""Your predelivery order {orow.order_number} has been reviewed.
+
+Confirmed pickup date: {pickup}
+
+Items:
+{chr(10).join(item_lines)}
+
+Please approve within 24 hours: {approval_link}
+
+This is a custom request. No refunds.
+"""
+                ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
+                if ok:
+                    st.success(f"Approval email sent to {orow.customer_email}")
+                else:
+                    st.error(f"Email failed: {msg}")
+                    st.info(f"Approval link: {approval_link}")
+
             if orow.status == "Requested":
                 pickup_val = orow.requested_pickup_date
                 if isinstance(pickup_val, str):
