@@ -324,7 +324,24 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings from Streamlit secrets or environment."""
+    """Load SMTP settings from /etc/secrets/secrets.toml, Streamlit secrets, or environment."""
+    # Try Render secret file first
+    secrets_path = "/etc/secrets/secrets.toml"
+    if os.path.exists(secrets_path):
+        try:
+            import tomllib
+            with open(secrets_path, "rb") as f:
+                data = tomllib.load(f)
+            return {
+                "server": data.get("SMTP_SERVER"),
+                "port": int(data.get("SMTP_PORT", 587)),
+                "user": data.get("SMTP_USER"),
+                "password": data.get("SMTP_PASS"),
+                "from_email": data.get("FROM_EMAIL"),
+            }
+        except Exception:
+            pass
+    # Fallback to Streamlit secrets
     try:
         if hasattr(st, "secrets"):
             return {
@@ -336,6 +353,7 @@ def get_smtp_config():
             }
     except Exception:
         pass
+    # Fallback to environment
     return {
         "server": os.environ.get("SMTP_SERVER"),
         "port": int(os.environ.get("SMTP_PORT", 587)),
@@ -1950,8 +1968,9 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if st.button("Resend Approval Email"):
+                file_exists = os.path.exists("/etc/secrets/secrets.toml")
                 cfg = get_smtp_config()
-                st.caption(f"SMTP from secrets: {bool(cfg['server'])} | Server: {cfg['server'] or 'MISSING'}")
+                st.caption(f"Secret file exists: {file_exists} | SMTP from secrets: {bool(cfg['server'])} | Server: {cfg['server'] or 'MISSING'}")
                 approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                 pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
                 item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
