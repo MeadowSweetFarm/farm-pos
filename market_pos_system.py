@@ -324,10 +324,15 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings from /etc/secrets/secrets.toml, Streamlit secrets, or environment."""
-    # Try Render secret file first
-    secrets_path = "/etc/secrets/secrets.toml"
-    if os.path.exists(secrets_path):
+    """Load SMTP settings from Render secret file (handles timestamped folders)."""
+    import glob
+    # Find secrets.toml in /etc/secrets (Render uses timestamped subdirs)
+    candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
+    if not candidates:
+        candidates = glob.glob("/etc/secrets/secrets.toml")
+    secrets_path = candidates[0] if candidates else None
+
+    if secrets_path and os.path.exists(secrets_path):
         try:
             import tomllib
             with open(secrets_path, "rb") as f:
@@ -1968,9 +1973,11 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if st.button("Resend Approval Email"):
-                file_exists = os.path.exists("/etc/secrets/secrets.toml")
+                import glob
+                candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
+                file_exists = bool(candidates)
                 cfg = get_smtp_config()
-                st.caption(f"Secret file exists: {file_exists} | SMTP from secrets: {bool(cfg['server'])} | Server: {cfg['server'] or 'MISSING'}")
+                st.caption(f"Secret file found: {file_exists} | Path: {candidates[0] if candidates else 'none'} | SMTP: {bool(cfg['server'])} | Server: {cfg['server'] or 'MISSING'}")
                 approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                 pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
                 item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
