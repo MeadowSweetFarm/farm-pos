@@ -324,15 +324,10 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings from Render secret file (handles timestamped folders)."""
-    import glob
-    # Find secrets.toml in /etc/secrets (Render uses timestamped subdirs)
-    candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
-    if not candidates:
-        candidates = glob.glob("/etc/secrets/secrets.toml")
-    secrets_path = candidates[0] if candidates else None
-
-    if secrets_path and os.path.exists(secrets_path):
+    """Load SMTP settings from the exact Render secret path found in shell."""
+    # Exact path discovered via shell
+    secrets_path = "/etc/secrets/..2026_12_02_19_10_36.3280129542/secrets.toml"
+    if os.path.exists(secrets_path):
         try:
             import tomllib
             with open(secrets_path, "rb") as f:
@@ -344,20 +339,8 @@ def get_smtp_config():
                 "password": data.get("SMTP_PASS"),
                 "from_email": data.get("FROM_EMAIL"),
             }
-        except Exception:
-            pass
-    # Fallback to Streamlit secrets
-    try:
-        if hasattr(st, "secrets"):
-            return {
-                "server": st.secrets.get("SMTP_SERVER"),
-                "port": int(st.secrets.get("SMTP_PORT", 587)),
-                "user": st.secrets.get("SMTP_USER"),
-                "password": st.secrets.get("SMTP_PASS"),
-                "from_email": st.secrets.get("FROM_EMAIL"),
-            }
-    except Exception:
-        pass
+        except Exception as e:
+            return {"server": None, "error": str(e)}
     # Fallback to environment
     return {
         "server": os.environ.get("SMTP_SERVER"),
@@ -1973,11 +1956,10 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if st.button("Resend Approval Email"):
-                import glob
-                candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
-                file_exists = bool(candidates)
+                path = "/etc/secrets/..2026_12_02_19_10_36.3280129542/secrets.toml"
+                exists = os.path.exists(path)
                 cfg = get_smtp_config()
-                st.caption(f"Secret file found: {file_exists} | Path: {candidates[0] if candidates else 'none'} | SMTP: {bool(cfg['server'])} | Server: {cfg['server'] or 'MISSING'}")
+                st.caption(f"Exact path exists: {exists} | SMTP: {bool(cfg.get('server'))} | Server: {cfg.get('server') or 'MISSING'} | Error: {cfg.get('error','')}")
                 approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                 pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
                 item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
