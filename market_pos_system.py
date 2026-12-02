@@ -317,6 +317,12 @@ def is_open_now(schedule_json):
     except:
         return None
 
+def phone_link(phone):
+    if not phone:
+        return ""
+    clean = ''.join(c for c in str(phone) if c.isdigit() or c == '+')
+    return f'<a href="tel:{clean}">{phone}</a>'
+
 def send_email(to_email, subject, body):
     """Send email via SMTP. Set SMTP_SERVER, SMTP_PORT, SMTP_USER, SMTP_PASS, FROM_EMAIL in Render environment variables."""
     import smtplib
