@@ -323,33 +323,52 @@ def phone_link(phone):
     clean = ''.join(c for c in str(phone) if c.isdigit() or c == '+')
     return f'<a href="tel:{clean}">{phone}</a>'
 
-def send_email(to_email, subject, body):
-    """Send email via SMTP. Set SMTP_SERVER, SMTP_PORT, SMTP_USER, SMTP_PASS, FROM_EMAIL in Render environment variables."""
-    import smtplib
-    from email.mime.text import MIMEText
-    server = os.environ.get("SMTP_SERVER")
-    port = int(os.environ.get("SMTP_PORT", 587))
-    user = os.environ.get("SMTP_USER")
-    password = os.environ.get("SMTP_PASS")
-    from_email = os.environ.get("FROM_EMAIL", user)
-    if not server or not user or not password:
-        return False, "SMTP not configured"
+def get_smtp_config():
+    """Load SMTP settings from Streamlit secrets or environment."""
     try:
-        msg = MIMEText(body)
+        if hasattr(st, "secrets"):
+            return {
+                "server": st.secrets.get("SMTP_SERVER"),
+                "port": int(st.secrets.get("SMTP_PORT", 587)),
+                "user": st.secrets.get("SMTP_USER"),
+                "password": st.secrets.get("SMTP_PASS"),
+                "from_email": st.secrets.get("FROM_EMAIL"),
+            }
+    except Exception:
+        pass
+    return {
+        "server": os.environ.get("SMTP_SERVER"),
+        "port": int(os.environ.get("SMTP_PORT", 587)),
+        "user": os.environ.get("SMTP_USER"),
+        "password": os.environ.get("SMTP_PASS"),
+        "from_email": os.environ.get("FROM_EMAIL"),
+    }
+
+def send_email(to_email, subject, body):
+    """Send email via SMTP. Uses Streamlit secrets or environment variables."""
+    cfg = get_smtp_config()
+    server = cfg["server"]
+    port = cfg["port"]
+    user = cfg["user"]
+    password = cfg["password"]
+    from_email = cfg["from_email"] or user
+
+    if not all([server, user, password]):
+        return False, "SMTP not configured"
+
+    try:
+        msg = MIMEText(body, "plain", "utf-8")
         msg["Subject"] = subject
         msg["From"] = from_email
         msg["To"] = to_email
+
         with smtplib.SMTP(server, port) as s:
             s.starttls()
             s.login(user, password)
-            s.send_message(msg)
-        return True, "Sent"
+            s.sendmail(from_email, [to_email], msg.as_string())
+        return True, "Email sent"
     except Exception as e:
         return False, str(e)
-    if not phone:
-        return ""
-    clean = ''.join(c for c in str(phone) if c.isdigit() or c == '+')
-    return f'<a href="tel:{clean}">{phone}</a>'
 
 def generate_barcode():
     return ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
@@ -1931,10 +1950,8 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if st.button("Resend Approval Email"):
-                # Debug: show what the web process actually sees
-                smtp_keys = {k: v for k, v in os.environ.items() if "SMTP" in k or "EMAIL" in k}
-                st.caption(f"SMTP keys found: {list(smtp_keys.keys())}")
-                st.caption(f"Server value: {os.environ.get('SMTP_SERVER', 'MISSING')}")
+                cfg = get_smtp_config()
+                st.caption(f"SMTP from secrets: {bool(cfg['server'])} | Server: {cfg['server'] or 'MISSING'}")
                 approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                 pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
                 item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
