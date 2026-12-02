@@ -668,10 +668,11 @@ if st.session_state.role is None:
                 status_html = ' <span style="color:green; font-weight:bold;">● Open</span>'
             elif status is False:
                 status_html = ' <span style="color:red; font-weight:bold;">● Closed</span>'
+            phone_html = phone_link(loc.get('phone')) if 'phone_link' in dir() else (loc.get('phone') or '')
             st.markdown(f'''
             <div style="margin-bottom: 12px;">
             <strong>📍 <a href="?location_id={loc['id']}">{loc['name']}</a></strong>{status_html}{website_link}<br>
-            {loc['address'] or 'Address not listed'} · {phone_link(loc.get('phone')) or ''}
+            {loc['address'] or 'Address not listed'} · {phone_html}
             </div>
             ''', unsafe_allow_html=True)
             if loc.get("schedule"):
