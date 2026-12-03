@@ -808,17 +808,7 @@ if st.session_state.role == "vendor_select":
     if st.button("Back"): logout()
     st.stop()
 
-st.sidebar.success(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
-                   (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
-                   (f" ({st.session_state.vendor_name})" if st.session_state.role == "vendor" else ""))
-if st.sidebar.button("Logout", type="primary"):
-    logout()
-
-# Also show logout in main area for vendors
-if st.session_state.role == "vendor":
-    if st.button("Log Out", key="vendor_logout"):
-        logout()
-
+# Top navigation (same on desktop and mobile)
 if st.session_state.role == "system_manager":
     pages = ["Dashboard", "All Locations", "Add Location", "All Vendors", "Categories", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
@@ -828,8 +818,18 @@ elif st.session_state.role == "vendor":
 else:
     pages = ["Checkout"]
 
-page = st.sidebar.radio("Menu", pages)
-st.session_state.page = page
+st.markdown("---")
+nav_col1, nav_col2 = st.columns([3, 1])
+with nav_col1:
+    page = st.selectbox("Menu", pages, index=pages.index(st.session_state.get("page", pages[0])) if st.session_state.get("page") in pages else 0, label_visibility="collapsed")
+    st.session_state.page = page
+with nav_col2:
+    if st.button("Logout", type="primary", use_container_width=True):
+        logout()
+
+st.caption(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
+           (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
+           (f" ({st.session_state.vendor_name})" if st.session_state.role == "vendor" else ""))
 
 # ==================== HELPER FUNCTIONS ====================
 def create_barcode_image(code):
@@ -2226,6 +2226,4 @@ elif st.session_state.role == "customer":
     else:
         st.info("Your cart is empty. Scan a product to begin.")
 
-st.sidebar.markdown("---")
-st.sidebar.caption(f"Database: {DB_MODE}")
-st.sidebar.caption("Barcode labels, PDF reports, Excel exports, and Stripe Connect structure included.")
+st.caption(f"Database: {DB_MODE} · Barcode labels, PDF reports, Excel exports, and Stripe Connect structure included.")
