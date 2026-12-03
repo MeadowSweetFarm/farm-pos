@@ -324,29 +324,20 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings from multiple possible locations."""
+    """Load SMTP settings from Streamlit secrets paths, secret files, or environment."""
     import glob
     debug = []
-    # 1. Streamlit secrets (most reliable on Render)
-    try:
-        if hasattr(st, "secrets"):
-            srv = st.secrets.get("SMTP_SERVER")
-            if srv:
-                return {
-                    "server": srv,
-                    "port": int(st.secrets.get("SMTP_PORT", 587)),
-                    "user": st.secrets.get("SMTP_USER"),
-                    "password": st.secrets.get("SMTP_PASS"),
-                    "from_email": st.secrets.get("FROM_EMAIL"),
-                    "debug": "loaded from st.secrets"
-                }
-            debug.append("st.secrets present but SMTP_SERVER empty")
-    except Exception as e:
-        debug.append(f"st.secrets error: {e}")
-    # 2. Secret file search
-    paths = glob.glob("/etc/secrets/**/secrets.toml", recursive=True) + glob.glob("/etc/secrets/secrets.toml") + glob.glob("secrets.toml")
-    debug.append(f"Secret candidates: {len(paths)}")
-    for p in paths:
+    # Paths Streamlit itself looks for
+    streamlit_paths = [
+        "/opt/render/.streamlit/secrets.toml",
+        "/opt/render/project/src/.streamlit/secrets.toml",
+        "/opt/render/project/src/secrets.toml",
+    ]
+    # Plus Render secret file locations
+    secret_paths = glob.glob("/etc/secrets/**/secrets.toml", recursive=True) + glob.glob("/etc/secrets/secrets.toml")
+    all_paths = streamlit_paths + secret_paths
+    debug.append(f"Paths checked: {len(all_paths)}")
+    for p in all_paths:
         if os.path.exists(p):
             try:
                 import tomllib
@@ -362,8 +353,8 @@ def get_smtp_config():
                         "debug": f"loaded from {p}"
                     }
             except Exception as e:
-                debug.append(f"file error {p}: {e}")
-    # 3. Environment
+                debug.append(f"error {p}: {e}")
+    # Environment fallback
     server = os.environ.get("SMTP_SERVER")
     debug.append(f"Env SMTP_SERVER: {bool(server)}")
     return {
