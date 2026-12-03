@@ -324,31 +324,48 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings. Tries secret file, then environment, with debug info."""
+    """Load SMTP settings from multiple possible locations."""
     import glob
     debug = []
-    # Look for secrets.toml
-    candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True) + glob.glob("/etc/secrets/secrets.toml")
-    secrets_path = candidates[0] if candidates else None
-    debug.append(f"Secret candidates: {len(candidates)}")
-    if secrets_path and os.path.exists(secrets_path):
-        try:
-            import tomllib
-            with open(secrets_path, "rb") as f:
-                data = tomllib.load(f)
-            return {
-                "server": data.get("SMTP_SERVER"),
-                "port": int(data.get("SMTP_PORT", 587)),
-                "user": data.get("SMTP_USER"),
-                "password": data.get("SMTP_PASS"),
-                "from_email": data.get("FROM_EMAIL"),
-                "debug": "loaded from secret file"
-            }
-        except Exception as e:
-            debug.append(f"Secret load error: {e}")
-    # Environment fallback
+    # 1. Streamlit secrets (most reliable on Render)
+    try:
+        if hasattr(st, "secrets"):
+            srv = st.secrets.get("SMTP_SERVER")
+            if srv:
+                return {
+                    "server": srv,
+                    "port": int(st.secrets.get("SMTP_PORT", 587)),
+                    "user": st.secrets.get("SMTP_USER"),
+                    "password": st.secrets.get("SMTP_PASS"),
+                    "from_email": st.secrets.get("FROM_EMAIL"),
+                    "debug": "loaded from st.secrets"
+                }
+            debug.append("st.secrets present but SMTP_SERVER empty")
+    except Exception as e:
+        debug.append(f"st.secrets error: {e}")
+    # 2. Secret file search
+    paths = glob.glob("/etc/secrets/**/secrets.toml", recursive=True) + glob.glob("/etc/secrets/secrets.toml") + glob.glob("secrets.toml")
+    debug.append(f"Secret candidates: {len(paths)}")
+    for p in paths:
+        if os.path.exists(p):
+            try:
+                import tomllib
+                with open(p, "rb") as f:
+                    data = tomllib.load(f)
+                if data.get("SMTP_SERVER"):
+                    return {
+                        "server": data.get("SMTP_SERVER"),
+                        "port": int(data.get("SMTP_PORT", 587)),
+                        "user": data.get("SMTP_USER"),
+                        "password": data.get("SMTP_PASS"),
+                        "from_email": data.get("FROM_EMAIL"),
+                        "debug": f"loaded from {p}"
+                    }
+            except Exception as e:
+                debug.append(f"file error {p}: {e}")
+    # 3. Environment
     server = os.environ.get("SMTP_SERVER")
-    debug.append(f"Env SMTP_SERVER present: {bool(server)}")
+    debug.append(f"Env SMTP_SERVER: {bool(server)}")
     return {
         "server": server,
         "port": int(os.environ.get("SMTP_PORT", 587)),
