@@ -412,7 +412,7 @@ try:
         "ALTER TABLE locations ADD COLUMN website TEXT",
         "ALTER TABLE vendors ADD COLUMN website TEXT",
         "ALTER TABLE locations ADD COLUMN schedule TEXT",
-        "ALTER TABLE locations ADD COLUMN location_fee_percent REAL DEFAULT 0",
+        "ALTER TABLE products ADD COLUMN image_url TEXT",
     ]:
         try:
             conn.execute(stmt)
@@ -474,20 +474,18 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# Consistent header across all pages
-try:
-    col_logo, col_title = st.columns([1, 3])
-    with col_logo:
-        st.image("logo_circular.jpg", width=80)
-    with col_title:
-        st.markdown("<h3 style='color:#1B4D3E; margin:0;'>Farm Fresh Montana</h3>", unsafe_allow_html=True)
-        st.markdown("<p style='color:#5C4A3A; margin:0; font-size:0.9rem;'>Local Farms. Real Food. Strong Communities.</p>", unsafe_allow_html=True)
-        if st.session_state.get("location_name"):
-            st.markdown(f"<p style='color:#C4A35A; margin-top:4px; font-weight:600;'>{st.session_state.location_name}</p>", unsafe_allow_html=True)
-except:
-    st.title("Farm Fresh Montana")
-
-st.markdown("---")
+# Header only on public pages (not when logged in)
+if st.session_state.get("role") is None:
+    try:
+        col_logo, col_title = st.columns([1, 3])
+        with col_logo:
+            st.image("logo_circular.jpg", width=80)
+        with col_title:
+            st.markdown("<h3 style='color:#1B4D3E; margin:0;'>Farm Fresh Montana</h3>", unsafe_allow_html=True)
+            st.markdown("<p style='color:#5C4A3A; margin:0; font-size:0.9rem;'>Local Farms. Real Food. Strong Communities.</p>", unsafe_allow_html=True)
+    except:
+        st.title("Farm Fresh Montana")
+    st.markdown("---")
 
 # Initialize session state early
 if "role" not in st.session_state:
@@ -808,7 +806,7 @@ if st.session_state.role == "vendor_select":
     if st.button("Back"): logout()
     st.stop()
 
-# Top navigation (same on desktop and mobile)
+# Top navigation (same on desktop and mobile) — menu above logo
 if st.session_state.role == "system_manager":
     pages = ["Dashboard", "All Locations", "Add Location", "All Vendors", "Categories", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
@@ -826,6 +824,15 @@ with nav_col1:
 with nav_col2:
     if st.button("Logout", type="primary", use_container_width=True):
         logout()
+
+# Compact logo below menu for logged-in users
+try:
+    st.image("logo_circular.jpg", width=60)
+except:
+    pass
+st.markdown("<h4 style='color:#1B4D3E; margin:0;'>Farm Fresh Montana</h4>", unsafe_allow_html=True)
+if st.session_state.get("location_name"):
+    st.caption(st.session_state.location_name)
 
 st.caption(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
            (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
@@ -1745,15 +1752,20 @@ elif st.session_state.role == "vendor":
             cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
             cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
             category = st.selectbox("Category", cat_options)
+            image_file = st.file_uploader("Product Image (optional)", type=["jpg", "jpeg", "png"])
             
             if st.form_submit_button("Add Product", type="primary"):
                 if name:
                     bc = generate_barcode()
+                    image_url = None
+                    if image_file:
+                        # Store image URL placeholder — upload to Supabase Storage in production
+                        image_url = f"product_{bc}_{image_file.name}"
                     try:
                         conn = get_conn()
                         c = conn.cursor()
-                        c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category) VALUES (?,?,?,?,?,?)",
-                                  (vid, name, price, bc, initial_inv, category or None))
+                        c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category, image_url) VALUES (?,?,?,?,?,?,?)",
+                                  (vid, name, price, bc, initial_inv, category or None, image_url))
                         conn.commit()
                         conn.close()
                         st.success(f"Added {name} — Barcode: {bc}")
