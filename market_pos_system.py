@@ -452,25 +452,38 @@ try {
 </script>
 """, height=0)
 
-# Minimal CSS so content is always visible
+# Minimal CSS so content is always visible + mobile friendly
 st.markdown("""
 <style>
     .stApp { background-color: #FFFFFF; }
     [data-testid="stSidebar"] { background-color: #1B4D3E; }
     [data-testid="stSidebar"] * { color: #FFFFFF !important; }
+    /* Mobile adjustments */
+    @media (max-width: 768px) {
+        .stApp { padding: 0.5rem; }
+        h1, h2, h3 { font-size: 1.4rem !important; }
+        .stButton > button { width: 100%; }
+        [data-testid="column"] { width: 100% !important; flex: 1 1 100% !important; }
+        .stDataFrame { font-size: 0.85rem; }
+        div[data-testid="stHorizontalBlock"] > div { min-width: 100% !important; }
+    }
+    /* Keep inputs full width on small screens */
+    .stTextInput > div > div > input,
+    .stNumberInput > div > div > input,
+    .stSelectbox > div > div { width: 100%; }
 </style>
 """, unsafe_allow_html=True)
 
 # Consistent header across all pages
 try:
-    col_logo, col_title = st.columns([1, 4])
+    col_logo, col_title = st.columns([1, 3])
     with col_logo:
-        st.image("logo_circular.jpg", width=120)
+        st.image("logo_circular.jpg", width=80)
     with col_title:
-        st.markdown("<h2 style='color:#1B4D3E; margin:0; padding-top:8px;'>Farm Fresh Montana</h2>", unsafe_allow_html=True)
-        st.markdown("<p style='color:#5C4A3A; margin:0; font-size:0.95rem;'>Local Farms. Real Food. Strong Communities.</p>", unsafe_allow_html=True)
+        st.markdown("<h3 style='color:#1B4D3E; margin:0;'>Farm Fresh Montana</h3>", unsafe_allow_html=True)
+        st.markdown("<p style='color:#5C4A3A; margin:0; font-size:0.9rem;'>Local Farms. Real Food. Strong Communities.</p>", unsafe_allow_html=True)
         if st.session_state.get("location_name"):
-            st.markdown(f"<h4 style='color:#C4A35A; margin-top:6px;'>{st.session_state.location_name}</h4>", unsafe_allow_html=True)
+            st.markdown(f"<p style='color:#C4A35A; margin-top:4px; font-weight:600;'>{st.session_state.location_name}</p>", unsafe_allow_html=True)
 except:
     st.title("Farm Fresh Montana")
 
