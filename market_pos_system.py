@@ -18,6 +18,8 @@ import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side
 import stripe
 import os
+import smtplib
+from email.mime.text import MIMEText
 
 # Database: use Supabase (PostgreSQL) when DATABASE_URL is set, otherwise SQLite
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
