@@ -324,14 +324,13 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings from Render secrets, Streamlit secrets, or environment."""
+    """Load SMTP settings. Tries secret file, then environment, with debug info."""
     import glob
-    # Find secrets.toml (Render places it in a timestamped folder under /etc/secrets)
-    candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
-    if not candidates:
-        candidates = glob.glob("/etc/secrets/secrets.toml")
+    debug = []
+    # Look for secrets.toml
+    candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True) + glob.glob("/etc/secrets/secrets.toml")
     secrets_path = candidates[0] if candidates else None
-
+    debug.append(f"Secret candidates: {len(candidates)}")
     if secrets_path and os.path.exists(secrets_path):
         try:
             import tomllib
@@ -343,28 +342,20 @@ def get_smtp_config():
                 "user": data.get("SMTP_USER"),
                 "password": data.get("SMTP_PASS"),
                 "from_email": data.get("FROM_EMAIL"),
+                "debug": "loaded from secret file"
             }
-        except Exception:
-            pass
-    # Fallback to Streamlit secrets
-    try:
-        if hasattr(st, "secrets"):
-            return {
-                "server": st.secrets.get("SMTP_SERVER"),
-                "port": int(st.secrets.get("SMTP_PORT", 587)),
-                "user": st.secrets.get("SMTP_USER"),
-                "password": st.secrets.get("SMTP_PASS"),
-                "from_email": st.secrets.get("FROM_EMAIL"),
-            }
-    except Exception:
-        pass
-    # Fallback to environment variables
+        except Exception as e:
+            debug.append(f"Secret load error: {e}")
+    # Environment fallback
+    server = os.environ.get("SMTP_SERVER")
+    debug.append(f"Env SMTP_SERVER present: {bool(server)}")
     return {
-        "server": os.environ.get("SMTP_SERVER"),
+        "server": server,
         "port": int(os.environ.get("SMTP_PORT", 587)),
         "user": os.environ.get("SMTP_USER"),
         "password": os.environ.get("SMTP_PASS"),
         "from_email": os.environ.get("FROM_EMAIL"),
+        "debug": " | ".join(debug)
     }
 
 def send_email(to_email, subject, body):
@@ -1973,11 +1964,8 @@ elif st.session_state.role == "vendor":
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
             if st.button("Resend Approval Email"):
-                import glob
-                candidates = glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
-                file_found = bool(candidates)
                 cfg = get_smtp_config()
-                st.caption(f"Secret file found: {file_found} | SMTP: {bool(cfg.get('server'))} | Server: {cfg.get('server') or 'MISSING'}")
+                st.caption(f"Secret file found: {bool(cfg.get('server'))} | SMTP: {bool(cfg.get('server'))} | Server: {cfg.get('server') or 'MISSING'} | Debug: {cfg.get('debug','')}")
                 approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                 pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
                 item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
