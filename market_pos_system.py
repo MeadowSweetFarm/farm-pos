@@ -324,39 +324,38 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings from Streamlit secrets paths, secret files, or environment."""
+    """Load SMTP settings and report what the process can actually see."""
     import glob
     debug = []
-    # Paths Streamlit itself looks for
-    streamlit_paths = [
+    # List every SMTP-related environment variable the process can see
+    smtp_envs = {k: v for k, v in os.environ.items() if "SMTP" in k.upper() or "FROM_EMAIL" in k.upper()}
+    debug.append(f"SMTP env keys: {list(smtp_envs.keys())}")
+    # Check common secret paths
+    paths = [
         "/opt/render/.streamlit/secrets.toml",
         "/opt/render/project/src/.streamlit/secrets.toml",
-        "/opt/render/project/src/secrets.toml",
-    ]
-    # Plus Render secret file locations
-    secret_paths = glob.glob("/etc/secrets/**/secrets.toml", recursive=True) + glob.glob("/etc/secrets/secrets.toml")
-    all_paths = streamlit_paths + secret_paths
-    debug.append(f"Paths checked: {len(all_paths)}")
-    for p in all_paths:
-        if os.path.exists(p):
-            try:
-                import tomllib
-                with open(p, "rb") as f:
-                    data = tomllib.load(f)
-                if data.get("SMTP_SERVER"):
-                    return {
-                        "server": data.get("SMTP_SERVER"),
-                        "port": int(data.get("SMTP_PORT", 587)),
-                        "user": data.get("SMTP_USER"),
-                        "password": data.get("SMTP_PASS"),
-                        "from_email": data.get("FROM_EMAIL"),
-                        "debug": f"loaded from {p}"
-                    }
-            except Exception as e:
-                debug.append(f"error {p}: {e}")
-    # Environment fallback
+        "/etc/secrets/secrets.toml",
+    ] + glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
+    found = [p for p in paths if os.path.exists(p)]
+    debug.append(f"Secret files found: {found}")
+    for p in found:
+        try:
+            import tomllib
+            with open(p, "rb") as f:
+                data = tomllib.load(f)
+            if data.get("SMTP_SERVER"):
+                return {
+                    "server": data.get("SMTP_SERVER"),
+                    "port": int(data.get("SMTP_PORT", 587)),
+                    "user": data.get("SMTP_USER"),
+                    "password": data.get("SMTP_PASS"),
+                    "from_email": data.get("FROM_EMAIL"),
+                    "debug": f"loaded from {p}"
+                }
+        except Exception as e:
+            debug.append(f"error {p}: {e}")
+    # Environment
     server = os.environ.get("SMTP_SERVER")
-    debug.append(f"Env SMTP_SERVER: {bool(server)}")
     return {
         "server": server,
         "port": int(os.environ.get("SMTP_PORT", 587)),
