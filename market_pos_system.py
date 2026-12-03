@@ -347,34 +347,37 @@ def get_smtp_config():
         "server": "smtp.resend.com",
         "port": 587,
         "user": "resend",
-        "password": "re_cVi1enEh_F9zh2xU9PPwLQmgmJSv7oMZx",
+        "password": "re_dtMpzMgH_BuyozdcvwrHWUaCTxXvxBnox",
         "from_email": "info@farmfreshmt.com",
         "debug": " | ".join(debug)
     }
 
 def send_email(to_email, subject, body):
-    """Send email via SMTP. Uses Streamlit secrets or environment variables."""
+    """Send email via Resend HTTP API."""
     cfg = get_smtp_config()
-    server = cfg["server"]
-    port = cfg["port"]
-    user = cfg["user"]
-    password = cfg["password"]
-    from_email = cfg["from_email"] or user
-
-    if not all([server, user, password]):
-        return False, "SMTP not configured"
-
+    api_key = cfg.get("password")
+    from_email = cfg.get("from_email") or "info@farmfreshmt.com"
+    if not api_key:
+        return False, "API key missing"
     try:
-        msg = MIMEText(body, "plain", "utf-8")
-        msg["Subject"] = subject
-        msg["From"] = from_email
-        msg["To"] = to_email
-
-        with smtplib.SMTP(server, port) as s:
-            s.starttls()
-            s.login(user, password)
-            s.sendmail(from_email, [to_email], msg.as_string())
-        return True, "Email sent"
+        import requests
+        r = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json"
+            },
+            json={
+                "from": from_email,
+                "to": [to_email],
+                "subject": subject,
+                "text": body
+            },
+            timeout=15
+        )
+        if r.status_code in (200, 201):
+            return True, "Email sent"
+        return False, f"Resend API error: {r.status_code} {r.text}"
     except Exception as e:
         return False, str(e)
 

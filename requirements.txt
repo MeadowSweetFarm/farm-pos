@@ -7,3 +7,4 @@ openpyxl
 stripe
 flask
 psycopg2-binary
+requests
