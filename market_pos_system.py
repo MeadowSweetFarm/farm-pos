@@ -326,30 +326,14 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings. Includes temporary hardcoded fallback."""
-    import glob
-    debug = []
-    # Try environment first
-    server = os.environ.get("SMTP_SERVER")
-    if server:
-        debug.append("loaded from environment")
-        return {
-            "server": server,
-            "port": int(os.environ.get("SMTP_PORT", 587)),
-            "user": os.environ.get("SMTP_USER"),
-            "password": os.environ.get("SMTP_PASS"),
-            "from_email": os.environ.get("FROM_EMAIL"),
-            "debug": " | ".join(debug)
-        }
-    # Temporary hardcoded fallback (remove after permanent solution)
-    debug.append("using temporary hardcoded fallback")
+    """Load SMTP/API settings from environment only."""
     return {
-        "server": "smtp.resend.com",
-        "port": 587,
-        "user": "resend",
-        "password": "re_dtMpzMgH_BuyozdcvwrHWUaCTxXvxBnox",
-        "from_email": "info@farmfreshmt.com",
-        "debug": " | ".join(debug)
+        "server": os.environ.get("SMTP_SERVER", "smtp.resend.com"),
+        "port": int(os.environ.get("SMTP_PORT", 587)),
+        "user": os.environ.get("SMTP_USER", "resend"),
+        "password": os.environ.get("SMTP_PASS") or os.environ.get("RESEND_API_KEY"),
+        "from_email": os.environ.get("FROM_EMAIL", "info@farmfreshmt.com"),
+        "debug": "loaded from environment"
     }
 
 def send_email(to_email, subject, body):
