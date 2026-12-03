@@ -324,38 +324,45 @@ def phone_link(phone):
     return f'<a href="tel:{clean}">{phone}</a>'
 
 def get_smtp_config():
-    """Load SMTP settings and report what the process can actually see."""
+    """Load SMTP settings. Writes a secrets file from environment if needed."""
     import glob
     debug = []
-    # List every SMTP-related environment variable the process can see
-    smtp_envs = {k: v for k, v in os.environ.items() if "SMTP" in k.upper() or "FROM_EMAIL" in k.upper()}
-    debug.append(f"SMTP env keys: {list(smtp_envs.keys())}")
-    # Check common secret paths
-    paths = [
-        "/opt/render/.streamlit/secrets.toml",
-        "/opt/render/project/src/.streamlit/secrets.toml",
-        "/etc/secrets/secrets.toml",
-    ] + glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
-    found = [p for p in paths if os.path.exists(p)]
-    debug.append(f"Secret files found: {found}")
-    for p in found:
-        try:
-            import tomllib
-            with open(p, "rb") as f:
-                data = tomllib.load(f)
-            if data.get("SMTP_SERVER"):
-                return {
-                    "server": data.get("SMTP_SERVER"),
-                    "port": int(data.get("SMTP_PORT", 587)),
-                    "user": data.get("SMTP_USER"),
-                    "password": data.get("SMTP_PASS"),
-                    "from_email": data.get("FROM_EMAIL"),
-                    "debug": f"loaded from {p}"
-                }
-        except Exception as e:
-            debug.append(f"error {p}: {e}")
-    # Environment
+    # If environment has the values, write them to a secrets.toml Streamlit can read
     server = os.environ.get("SMTP_SERVER")
+    if server:
+        secrets_dir = "/opt/render/project/src/.streamlit"
+        os.makedirs(secrets_dir, exist_ok=True)
+        secrets_path = os.path.join(secrets_dir, "secrets.toml")
+        with open(secrets_path, "w") as f:
+            f.write(f'SMTP_SERVER = "{server}"\n')
+            f.write(f'SMTP_PORT = "{os.environ.get("SMTP_PORT", "587")}"\n')
+            f.write(f'SMTP_USER = "{os.environ.get("SMTP_USER", "resend")}"\n')
+            f.write(f'SMTP_PASS = "{os.environ.get("SMTP_PASS", "")}"\n')
+            f.write(f'FROM_EMAIL = "{os.environ.get("FROM_EMAIL", "")}"\n')
+        debug.append("wrote secrets.toml from environment")
+    # Now try to load from the file we just wrote (or any existing file)
+    paths = [
+        "/opt/render/project/src/.streamlit/secrets.toml",
+        "/opt/render/.streamlit/secrets.toml",
+    ] + glob.glob("/etc/secrets/**/secrets.toml", recursive=True)
+    for p in paths:
+        if os.path.exists(p):
+            try:
+                import tomllib
+                with open(p, "rb") as f:
+                    data = tomllib.load(f)
+                if data.get("SMTP_SERVER"):
+                    return {
+                        "server": data.get("SMTP_SERVER"),
+                        "port": int(data.get("SMTP_PORT", 587)),
+                        "user": data.get("SMTP_USER"),
+                        "password": data.get("SMTP_PASS"),
+                        "from_email": data.get("FROM_EMAIL"),
+                        "debug": f"loaded from {p}"
+                    }
+            except Exception as e:
+                debug.append(f"error {p}: {e}")
+    debug.append(f"Env SMTP_SERVER: {bool(server)}")
     return {
         "server": server,
         "port": int(os.environ.get("SMTP_PORT", 587)),
