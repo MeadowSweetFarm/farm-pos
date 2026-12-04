@@ -328,8 +328,11 @@ def is_open_now(schedule_json):
     try:
         import json
         from datetime import datetime
+        import pytz
         sched = json.loads(schedule_json)
-        now = datetime.now()
+        # Use Central Time for Montana locations
+        central = pytz.timezone("America/Denver")
+        now = datetime.now(central)
         day = now.strftime("%A")
         if day not in sched or not sched[day].get("open"):
             return False
@@ -788,7 +791,7 @@ if st.session_state.role is None:
     search_term = st.text_input("Search by ZIP code or city", placeholder="Enter ZIP code or city name", label_visibility="collapsed")
     
     # Load locations
-    locations_df = read_sql("SELECT id, name, address, phone, email, website FROM locations", get_conn())
+    locations_df = read_sql("SELECT id, name, address, phone, email, website, schedule FROM locations", get_conn())
     
     if search_term:
         search_lower = search_term.lower()

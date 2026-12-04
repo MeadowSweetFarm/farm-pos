@@ -9,3 +9,4 @@ flask
 psycopg2-binary
 requests
 bcrypt
+pytz
