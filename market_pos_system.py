@@ -566,8 +566,36 @@ if "location_id" in query_params and st.session_state.role is None:
     except:
         pass
 
-# Role handling
-def logout():
+# Customer predelivery order review (when logged in)
+if st.session_state.get("customer_id") and st.session_state.get("role") is None:
+    st.header("My Predelivery Orders")
+    orders = read_sql("""SELECT * FROM predelivery_orders 
+                         WHERE customer_email = (SELECT email FROM customers WHERE id=?)
+                         ORDER BY created_at DESC""", 
+                      get_conn(), params=(st.session_state.customer_id,))
+    if orders.empty:
+        st.info("No predelivery orders yet.")
+    else:
+        for _, orow in orders.iterrows():
+            with st.expander(f"{orow.order_number} — {orow.status} — Pickup {orow.requested_pickup_date}"):
+                st.write(f"Status: {orow.status}")
+                items = read_sql("""SELECT p.name, pi.quantity, pi.unit_price 
+                                    FROM predelivery_items pi JOIN products p ON pi.product_id=p.id
+                                    WHERE pi.order_id=?""", get_conn(), params=(int(orow.id),))
+                if not items.empty:
+                    st.dataframe(items, use_container_width=True)
+                if orow.status == "Producer Reviewed":
+                    if st.button(f"Confirm & Complete {orow.order_number}", key=f"conf_{orow.id}"):
+                        conn = get_conn()
+                        conn.execute("""UPDATE predelivery_orders SET status='Confirmed', 
+                                        customer_approved_at=CURRENT_TIMESTAMP WHERE id=?""", (int(orow.id),))
+                        conn.commit()
+                        conn.close()
+                        st.success(f"Order {orow.order_number} confirmed. Receipt will be emailed.")
+                        st.rerun()
+                elif orow.status == "Confirmed":
+                    st.success("Order confirmed. Pick up at the location on the confirmed date.")
+    st.stop()
     st.session_state.role = None
     st.session_state.vendor_id = None
     st.session_state.producer_name = None
@@ -905,14 +933,16 @@ with nav_col2:
     if st.button("Logout", type="primary", use_container_width=True):
         logout()
 
-# Compact logo below menu for logged-in users
-try:
-    st.image("logo_circular.jpg", width=60)
-except:
-    pass
-st.markdown("<h4 style='color:#1B4D3E; margin:0;'>Farm Fresh Montana</h4>", unsafe_allow_html=True)
-if st.session_state.get("location_name"):
-    st.caption(st.session_state.location_name)
+# Compact green header for logged-in pages
+st.markdown("""
+<div style="background:#1B4D3E; color:white; padding:12px 16px; margin:-1rem -1rem 1rem -1rem; display:flex; align-items:center; gap:12px;">
+    <div style="font-size:1.4rem;">⛰️🌲</div>
+    <div>
+        <div style="font-size:1.3rem; font-weight:700;">Farm Fresh Montana</div>
+        <div style="font-size:0.85rem; opacity:0.9;">""" + (st.session_state.role or "").replace("_"," ").title() + """</div>
+    </div>
+</div>
+""", unsafe_allow_html=True)
 
 st.caption(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
            (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
