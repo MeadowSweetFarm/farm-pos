@@ -1989,7 +1989,7 @@ elif st.session_state.role == "producer":
             for _, row in prods.iterrows():
                 cols = st.columns([0.6, 3, 1, 1, 1])
                 with cols[0]:
-                    if row.get("image_url"):
+                    if row.get("image_url") and str(row["image_url"]).startswith("data:"):
                         st.image(row["image_url"], width=40)
                     else:
                         if st.button("add", key=f"addimg_{row['id']}"):
@@ -2006,10 +2006,11 @@ elif st.session_state.role == "producer":
                 if st.session_state.get(f"upload_{row['id']}"):
                     up = st.file_uploader("Upload photo", type=["jpg","jpeg","png"], key=f"up_{row['id']}")
                     if up and st.button("Save Photo", key=f"saveimg_{row['id']}"):
-                        # Save placeholder URL (real upload to storage later)
-                        url = f"product_{row['barcode']}_{up.name}"
+                        import base64
+                        b64 = base64.b64encode(up.read()).decode()
+                        data_url = f"data:image/jpeg;base64,{b64}"
                         conn = get_conn()
-                        conn.execute("UPDATE products SET image_url=? WHERE id=?", (url, int(row['id'])))
+                        conn.execute("UPDATE products SET image_url=? WHERE id=?", (data_url, int(row['id'])))
                         conn.commit()
                         conn.close()
                         st.session_state[f"upload_{row['id']}"] = False
