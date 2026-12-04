@@ -930,7 +930,7 @@ if st.session_state.role == "system_manager":
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Producers", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "producer":
-    pages = ["My Inventory", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report"]
+    pages = ["My Inventory", "Add Production", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report"]
 else:
     pages = ["Checkout"]
 
@@ -1454,7 +1454,7 @@ elif st.session_state.role == "location_admin":
         barcode_input = st.text_input("Scan or type barcode", key="loc_barcode")
         if barcode_input:
             prod = read_sql("""
-                SELECT p.id, p.name, p.price, p.vendor_id, v.name as producer_name,
+                SELECT p.id, p.name, p.price, p.vendor_id, p.image_url, v.name as producer_name,
                        COALESCE(li.inventory, 0) as inventory
                 FROM products p
                 JOIN vendors v ON p.vendor_id = v.id
@@ -1473,7 +1473,8 @@ elif st.session_state.role == "location_admin":
                     else:
                         st.session_state.cart.append({
                             "product_id": int(p.id), "name": p.name, "price": float(p.price),
-                            "qty": 1, "vendor_id": int(p.vendor_id), "producer_name": p.producer_name
+                            "qty": 1, "vendor_id": int(p.vendor_id), "producer_name": p.producer_name,
+                            "image_url": p.image_url or ""
                         })
                     st.success(f"Added {p.name}")
                     st.rerun()
@@ -1485,8 +1486,24 @@ elif st.session_state.role == "location_admin":
         if st.session_state.cart:
             cart_df = pd.DataFrame(st.session_state.cart)
             cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
-            st.dataframe(cart_df[["producer_name", "name", "qty", "price", "line_total"]], use_container_width=True)
-            total = cart_df["line_total"].sum()
+            # Cart with thumbnails
+            for item in st.session_state.cart:
+                cols = st.columns([0.5, 3, 1, 1, 1])
+                with cols[0]:
+                    img = item.get("image_url") or ""
+                    if str(img).startswith("data:"):
+                        st.image(img, width=32)
+                    else:
+                        st.caption("—")
+                with cols[1]:
+                    st.write(f"**{item['name']}** ({item['producer_name']})")
+                with cols[2]:
+                    st.write(item["qty"])
+                with cols[3]:
+                    st.write(f"${item['price']:.2f}")
+                with cols[4]:
+                    st.write(f"${item['price']*item['qty']:.2f}")
+            total = sum(i["price"]*i["qty"] for i in st.session_state.cart)
             st.metric("Total", f"${total:.2f}")
             
             payment_method = st.selectbox("Payment Method", ["Cash", "Card", "Other"])
@@ -1876,18 +1893,55 @@ elif st.session_state.role == "producer":
     
     if page == "My Inventory":
         st.header(f"{vname} — Inventory")
-        prods = read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
-                            get_conn(), params=(vid,))
+        prods = read_sql("""
+            SELECT p.id, p.name, p.price, p.inventory as on_hand, p.barcode, p.image_url,
+                   COALESCE(SUM(li.inventory), 0) as location_total,
+                   COALESCE((SELECT SUM(pi.quantity) FROM predelivery_items pi 
+                             JOIN predelivery_orders po ON pi.order_id = po.id 
+                             WHERE pi.product_id = p.id AND po.status IN ('Requested','Producer Reviewed','Confirmed')), 0) as predelivery_qty
+            FROM products p
+            LEFT JOIN location_inventory li ON li.product_id = p.id
+            WHERE p.vendor_id = ?
+            GROUP BY p.id, p.name, p.price, p.inventory, p.barcode, p.image_url
+        """, get_conn(), params=(vid,))
         if not prods.empty:
-            st.dataframe(prods, use_container_width=True)
+            for _, row in prods.iterrows():
+                cols = st.columns([0.6, 2.5, 1, 1, 1])
+                with cols[0]:
+                    img = row.get("image_url") or ""
+                    if str(img).startswith("data:"):
+                        st.image(img, width=40)
+                    else:
+                        st.caption("—")
+                with cols[1]:
+                    st.write(f"**{row['name']}**")
+                with cols[2]:
+                    st.caption("On Hand")
+                    st.write(int(row["on_hand"]))
+                with cols[3]:
+                    st.caption("At Locations")
+                    if st.button(str(int(row["location_total"])), key=f"loc_{row['id']}"):
+                        st.session_state[f"showloc_{row['id']}"] = not st.session_state.get(f"showloc_{row['id']}", False)
+                with cols[4]:
+                    st.caption("Predelivery")
+                    st.write(int(row["predelivery_qty"]))
+                if st.session_state.get(f"showloc_{row['id']}"):
+                    locs = read_sql("""
+                        SELECT l.name, COALESCE(li.inventory, 0) as qty
+                        FROM locations l
+                        LEFT JOIN location_inventory li ON li.location_id = l.id AND li.product_id = ?
+                        ORDER BY l.name
+                    """, get_conn(), params=(int(row["id"]),))
+                    if not locs.empty:
+                        st.dataframe(locs, use_container_width=True)
+                    else:
+                        st.caption("No location inventory yet.")
+            st.markdown("---")
             col1, col2 = st.columns(2)
             with col1:
-                st.download_button("Excel", to_excel(prods), f"{vname}_inventory.xlsx")
+                st.download_button("Excel", to_excel(prods.drop(columns=["image_url"], errors="ignore")), f"{vname}_inventory.xlsx")
             with col2:
-                st.download_button("CSV", prods.to_csv(index=False), f"{vname}_inventory.csv")
-            if st.button("Barcode Labels PDF"):
-                pdf = generate_labels_pdf(prods.assign(producer_name=vname))
-                st.download_button("Download Labels", pdf, f"{vname}_labels.pdf")
+                st.download_button("CSV", prods.drop(columns=["image_url"], errors="ignore").to_csv(index=False), f"{vname}_inventory.csv")
         else:
             st.info("No products yet.")
 
@@ -2060,6 +2114,46 @@ elif st.session_state.role == "producer":
                             conn.close()
                             st.success("Deleted")
                             st.rerun()
+
+    elif page == "Add Production":
+        st.header(f"{vname} — Add Production")
+        st.write("Enter quantities produced and save to add to your on-hand inventory.")
+        prods = read_sql("SELECT id, name, inventory, image_url, category FROM products WHERE vendor_id=? ORDER BY category, name",
+                         get_conn(), params=(vid,))
+        if prods.empty:
+            st.info("No products yet. Add products first.")
+        else:
+            produced = {}
+            current_cat = None
+            for _, row in prods.iterrows():
+                cat = row.get("category") or "Uncategorized"
+                if cat != current_cat:
+                    st.markdown(f"### {cat}")
+                    current_cat = cat
+                cols = st.columns([0.6, 3, 1])
+                with cols[0]:
+                    img = row.get("image_url") or ""
+                    if str(img).startswith("data:"):
+                        st.image(img, width=40)
+                    else:
+                        st.caption("—")
+                with cols[1]:
+                    st.write(f"**{row['name']}**")
+                    st.caption(f"On hand: {int(row['inventory'])}")
+                with cols[2]:
+                    produced[row['id']] = st.number_input("Produced", min_value=0, value=0, step=1, key=f"prod_{row['id']}")
+            if st.button("Save to Inventory", type="primary"):
+                conn = get_conn()
+                c = conn.cursor()
+                updated = 0
+                for pid, qty in produced.items():
+                    if qty > 0:
+                        c.execute("UPDATE products SET inventory = inventory + ? WHERE id=?", (qty, pid))
+                        updated += 1
+                conn.commit()
+                conn.close()
+                st.success(f"Added production for {updated} product(s).")
+                st.rerun()
 
     elif page == "Deliver to Location":
         st.header(f"{vname} — Deliver to Location")
