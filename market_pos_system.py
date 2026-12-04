@@ -543,6 +543,16 @@ if "role" not in st.session_state:
     st.session_state.location_id = None
     st.session_state.location_name = None
 
+def logout():
+    st.session_state.role = None
+    st.session_state.vendor_id = None
+    st.session_state.producer_name = None
+    st.session_state.location_id = None
+    st.session_state.location_name = None
+    st.session_state.customer_id = None
+    st.session_state.customer_name = None
+    st.rerun()
+
 # Check for location detail view via query param
 query_params = st.query_params
 if "location_id" in query_params and st.session_state.role is None:
@@ -1401,7 +1411,20 @@ elif st.session_state.role == "location_admin":
         if prods.empty:
             st.info("No products yet. Add vendors and have them create products.")
         else:
-            st.dataframe(prods[["Producer", "Product", "price", "barcode", "inventory"]], use_container_width=True)
+            # Inventory list with thumbnail
+            for _, row in prods.iterrows():
+                cols = st.columns([0.5, 3, 1, 1])
+                with cols[0]:
+                    if row.get("image_url"):
+                        st.image(row["image_url"], width=36)
+                    else:
+                        st.caption("—")
+                with cols[1]:
+                    st.write(f"**{row['Product']}** ({row['Producer']})")
+                with cols[2]:
+                    st.write(f"${row['price']:.2f}")
+                with cols[3]:
+                    st.write(int(row["inventory"]))
             
             st.subheader("Adjust Inventory")
             for _, row in prods.iterrows():
@@ -1956,13 +1979,43 @@ elif st.session_state.role == "producer":
         st.markdown("---")
         st.subheader("Existing Products")
         
-        prods = read_sql("SELECT id, name, price, inventory, barcode, category FROM products WHERE vendor_id=?",
+        prods = read_sql("SELECT id, name, price, inventory, barcode, category, image_url FROM products WHERE vendor_id=?",
                             get_conn(), params=(vid,))
         
         if prods.empty:
             st.info("No products yet.")
         else:
-            st.dataframe(prods[["name", "price", "inventory", "category", "barcode"]], use_container_width=True)
+            # Show list with thumbnail or Add link
+            for _, row in prods.iterrows():
+                cols = st.columns([0.6, 3, 1, 1, 1])
+                with cols[0]:
+                    if row.get("image_url"):
+                        st.image(row["image_url"], width=40)
+                    else:
+                        if st.button("add", key=f"addimg_{row['id']}"):
+                            st.session_state[f"upload_{row['id']}"] = True
+                with cols[1]:
+                    st.write(row["name"])
+                with cols[2]:
+                    st.write(f"${row['price']:.2f}")
+                with cols[3]:
+                    st.write(int(row["inventory"]))
+                with cols[4]:
+                    st.write(row["category"] or "")
+                # Upload popup if requested
+                if st.session_state.get(f"upload_{row['id']}"):
+                    up = st.file_uploader("Upload photo", type=["jpg","jpeg","png"], key=f"up_{row['id']}")
+                    if up and st.button("Save Photo", key=f"saveimg_{row['id']}"):
+                        # Save placeholder URL (real upload to storage later)
+                        url = f"product_{row['barcode']}_{up.name}"
+                        conn = get_conn()
+                        conn.execute("UPDATE products SET image_url=? WHERE id=?", (url, int(row['id'])))
+                        conn.commit()
+                        conn.close()
+                        st.session_state[f"upload_{row['id']}"] = False
+                        st.success("Photo saved")
+                        st.rerun()
+            st.markdown("---")
             for _, row in prods.iterrows():
                 with st.expander(f"{row['name']} — ${row['price']:.2f}"):
                     new_price = st.number_input("Price", value=float(row['price']), min_value=0.01, key=f"p_{row['id']}")
