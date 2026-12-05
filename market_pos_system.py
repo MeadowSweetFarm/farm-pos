@@ -462,6 +462,7 @@ try:
         "ALTER TABLE locations ADD COLUMN website TEXT",
         "ALTER TABLE vendors ADD COLUMN website TEXT",
         "ALTER TABLE locations ADD COLUMN schedule TEXT",
+        "ALTER TABLE locations ADD COLUMN logo_url TEXT",
         "ALTER TABLE products ADD COLUMN image_url TEXT",
         "ALTER TABLE locations ADD COLUMN predelivery_fee_percent REAL DEFAULT 0",
     ]:
@@ -509,14 +510,12 @@ st.markdown("""
     .stApp { background-color: #FFFFFF; }
     [data-testid="stSidebar"] { background-color: #1B4D3E; }
     [data-testid="stSidebar"] * { color: #FFFFFF !important; }
-    /* Mobile adjustments */
+    /* Mobile adjustments - keep columns horizontal for quantity rows */
     @media (max-width: 768px) {
         .stApp { padding: 0.5rem; }
-        h1, h2, h3 { font-size: 1.4rem !important; }
+        h1, h2, h3 { font-size: 1.3rem !important; }
         .stButton > button { width: 100%; }
-        [data-testid="column"] { width: 100% !important; flex: 1 1 100% !important; }
         .stDataFrame { font-size: 0.85rem; }
-        div[data-testid="stHorizontalBlock"] > div { min-width: 100% !important; }
     }
     /* Keep inputs full width on small screens */
     .stTextInput > div > div > input,
@@ -953,7 +952,7 @@ st.markdown(f"""
         background: #1B4D3E;
         color: white;
         padding: 10px 14px;
-        margin: -1rem -1rem 0.5rem -1rem;
+        margin: 0 -1rem 0.5rem -1rem;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1118,13 +1117,24 @@ if st.session_state.role == "system_manager":
             admin_phone = st.text_input("Admin Phone")
             admin_email = st.text_input("Admin Email")
             admin_pin = st.text_input("Admin PIN", value="1234")
+            logo_file = st.file_uploader("Location Logo (optional)", type=["jpg","jpeg","png"])
             if st.form_submit_button("Create Location") and name:
+                logo_url = None
+                if logo_file:
+                    import base64
+                    from PIL import Image
+                    import io
+                    img = Image.open(io.BytesIO(logo_file.getvalue()))
+                    img.thumbnail((300, 150))
+                    buf = io.BytesIO()
+                    img.save(buf, format="PNG")
+                    logo_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
                 try:
                     conn = get_conn()
                     conn.execute("""INSERT INTO locations 
-                        (name, address, phone, email, website, admin_name, admin_address, admin_phone, admin_email, admin_pin)
-                        VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                                 (name, address, phone, email, website or None, admin_name, admin_address, admin_phone, admin_email, admin_pin))
+                        (name, address, phone, email, website, admin_name, admin_address, admin_phone, admin_email, admin_pin, logo_url)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                                 (name, address, phone, email, website or None, admin_name, admin_address, admin_phone, admin_email, admin_pin, logo_url))
                     conn.commit()
                     conn.close()
                     st.success(f"Location '{name}' created.")
@@ -1479,6 +1489,10 @@ elif st.session_state.role == "location_admin":
                         st.rerun()
 
     elif page == "Checkout / POS":
+        # Show location logo if available
+        loc_logo = read_sql("SELECT logo_url FROM locations WHERE id=?", get_conn(), params=(loc_id,))
+        if not loc_logo.empty and loc_logo.iloc[0].get("logo_url"):
+            st.image(loc_logo.iloc[0]["logo_url"], width=180)
         st.header(f"{loc_name} — Checkout")
         
         if "cart" not in st.session_state:
