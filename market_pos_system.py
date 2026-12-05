@@ -1939,11 +1939,11 @@ elif st.session_state.role == "producer":
         """, get_conn(), params=(vid,))
         if not prods.empty:
             for _, row in prods.iterrows():
-                cols = st.columns([0.6, 2.5, 1, 1, 1])
+                cols = st.columns([0.5, 2, 1, 1, 1])
                 with cols[0]:
                     img = row.get("image_url") or ""
                     if str(img).startswith("data:"):
-                        st.image(img, width=40)
+                        st.image(img, width=36)
                     else:
                         st.caption("—")
                 with cols[1]:
@@ -1952,11 +1952,11 @@ elif st.session_state.role == "producer":
                     st.caption("On Hand")
                     st.write(int(row["on_hand"]))
                 with cols[3]:
-                    st.caption("At Locations")
+                    st.caption("Locations")
                     if st.button(str(int(row["location_total"])), key=f"loc_{row['id']}"):
                         st.session_state[f"showloc_{row['id']}"] = not st.session_state.get(f"showloc_{row['id']}", False)
                 with cols[4]:
-                    st.caption("Predelivery")
+                    st.caption("Pre-del")
                     st.write(int(row["predelivery_qty"]))
                 if st.session_state.get(f"showloc_{row['id']}"):
                     locs = read_sql("""
@@ -2224,17 +2224,17 @@ elif st.session_state.role == "producer":
                 st.caption("You can only deliver up to the quantity in your producer inventory. Delivery reduces your producer stock and adds it to the location.")
                 deliveries = {}
                 for _, row in prods.iterrows():
-                    col1, col2, col3, col4 = st.columns([3, 1, 1, 1])
-                    with col1:
+                    cols = st.columns([2.5, 1, 1, 1])
+                    with cols[0]:
                         st.write(f"**{row['name']}**")
-                    with col2:
+                    with cols[1]:
                         st.write(f"Producer: {int(row['producer_qty'] or 0)}")
-                    with col3:
-                        st.write(f"At location: {int(row['current_qty'])}")
-                    with col4:
+                    with cols[2]:
+                        st.write(f"At loc: {int(row['current_qty'])}")
+                    with cols[3]:
                         max_del = int(row['producer_qty'] or 0)
                         deliveries[row['id']] = st.number_input(
-                            "Deliver", min_value=0, max_value=max_del, value=0, step=1, key=f"del_{row['id']}"
+                            "Deliver", min_value=0, max_value=max_del, value=0, step=1, key=f"del_{row['id']}", label_visibility="collapsed"
                         )
                 
                 if st.button("Save Delivery", type="primary"):
