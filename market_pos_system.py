@@ -815,24 +815,26 @@ if st.session_state.role is None:
             elif status is False:
                 status_html = ' <span style="color:red; font-weight:bold;">● Closed</span>'
             phone_html = phone_link(loc.get('phone')) if 'phone_link' in dir() else (loc.get('phone') or '')
+            sched_link = ""
+            if loc.get("schedule"):
+                sched_link = ' · <a href="#" onclick="document.getElementById(\'sched_' + str(loc['id']) + '\').style.display=\'block\';return false;" style="color:#1a73e8;">Schedule</a>'
             st.markdown(f'''
             <div style="margin-bottom: 12px;">
-            <strong>📍 <a href="?location_id={loc['id']}">{loc['name']}</a></strong>{status_html}{website_link}<br>
+            <strong>📍 <a href="?location_id={loc['id']}">{loc['name']}</a></strong>{status_html}{website_link}{sched_link}<br>
             {loc['address'] or 'Address not listed'} · {phone_html}
             </div>
             ''', unsafe_allow_html=True)
             if loc.get("schedule"):
-                if st.button("Open Schedule", key=f"sched_{loc['id']}"):
-                    import json
-                    sched = json.loads(loc["schedule"])
-                    lines = []
-                    for day in ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]:
-                        s = sched.get(day, {})
-                        if s.get("open"):
-                            lines.append(f"{day}: {s['open']} – {s['close']}")
-                        else:
-                            lines.append(f"{day}: Closed")
-                    st.info("\n".join(lines))
+                import json
+                sched = json.loads(loc["schedule"])
+                lines = []
+                for day in ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]:
+                    s = sched.get(day, {})
+                    if s.get("open"):
+                        lines.append(f"{day}: {s['open']} – {s['close']}")
+                    else:
+                        lines.append(f"{day}: Closed")
+                st.markdown(f'<div id="sched_{loc["id"]}" style="display:none; background:#f5f5f5; padding:10px; margin:6px 0; border-radius:6px;"><b>Schedule</b><br>' + "<br>".join(lines) + '</div>', unsafe_allow_html=True)
     
     st.markdown("---")
     st.markdown('<div class="section-title">Quick Access</div>', unsafe_allow_html=True)
