@@ -819,9 +819,9 @@ if st.session_state.role is None:
             if loc.get("schedule"):
                 sched_link = ' · <a href="#" onclick="document.getElementById(\'sched_' + str(loc['id']) + '\').style.display=\'block\';return false;" style="color:#1a73e8;">Schedule</a>'
             st.markdown(f'''
-            <div style="margin-bottom: 12px;">
-            <strong>📍 <a href="?location_id={loc['id']}">{loc['name']}</a></strong>{status_html}{website_link}{sched_link}<br>
-            {loc['address'] or 'Address not listed'} · {phone_html}
+            <div style="margin-bottom: 12px; color:#333;">
+            <strong>📍 <a href="?location_id={loc['id']}" style="color:#1a73e8;">{loc['name']}</a></strong>{status_html}{website_link}{sched_link}<br>
+            <span style="color:#333;">{loc['address'] or 'Address not listed'} · {phone_html}</span>
             </div>
             ''', unsafe_allow_html=True)
             if loc.get("schedule"):
@@ -947,6 +947,15 @@ with nav_col1:
 with nav_col2:
     if st.button("Logout", type="primary", use_container_width=True):
         logout()
+
+# Global text contrast
+st.markdown("""
+<style>
+    .stMarkdown p, .stText, div[data-testid="stCaptionContainer"] {
+        color: #222 !important;
+    }
+</style>
+""", unsafe_allow_html=True)
 
 # Compact green header for logged-in pages
 st.markdown("""
