@@ -939,34 +939,28 @@ elif st.session_state.role == "producer":
 else:
     pages = ["Checkout"]
 
-st.markdown("---")
-nav_col1, nav_col2 = st.columns([3, 1])
-with nav_col1:
-    page = st.selectbox("Menu", pages, index=pages.index(st.session_state.get("page", pages[0])) if st.session_state.get("page") in pages else 0, label_visibility="collapsed")
-    st.session_state.page = page
-with nav_col2:
+# Green header at top with logo and logout on the right
+role_label = (st.session_state.role or "").replace("_"," ").title()
+header_col1, header_col2 = st.columns([4, 1])
+with header_col1:
+    st.markdown(f"""
+    <div style="background:#1B4D3E; color:white; padding:10px 14px; margin:-0.5rem -1rem 0 -1rem; display:flex; align-items:center; gap:10px; border-radius:4px 0 0 4px;">
+        <span style="font-size:1.5rem;">⛰️🌲</span>
+        <div>
+            <div style="font-size:1.15rem; font-weight:700;">Farm Fresh Montana</div>
+            <div style="font-size:0.75rem; opacity:0.9;">{role_label}</div>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+with header_col2:
+    st.markdown('<div style="background:#1B4D3E; padding:10px 8px; margin:-0.5rem -1rem 0 0; border-radius:0 4px 4px 0; text-align:right;">', unsafe_allow_html=True)
     if st.button("Logout", type="primary", use_container_width=True):
         logout()
+    st.markdown('</div>', unsafe_allow_html=True)
 
-# Global text contrast
-st.markdown("""
-<style>
-    .stMarkdown p, .stText, div[data-testid="stCaptionContainer"] {
-        color: #222 !important;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# Compact green header for logged-in pages
-st.markdown("""
-<div style="background:#1B4D3E; color:white; padding:12px 16px; margin:-1rem -1rem 1rem -1rem; display:flex; align-items:center; gap:12px;">
-    <div style="font-size:1.4rem;">⛰️🌲</div>
-    <div>
-        <div style="font-size:1.3rem; font-weight:700;">Farm Fresh Montana</div>
-        <div style="font-size:0.85rem; opacity:0.9;">""" + (st.session_state.role or "").replace("_"," ").title() + """</div>
-    </div>
-</div>
-""", unsafe_allow_html=True)
+# Menu below header
+page = st.selectbox("Menu", pages, index=pages.index(st.session_state.get("page", pages[0])) if st.session_state.get("page") in pages else 0, label_visibility="collapsed")
+st.session_state.page = page
 
 st.caption(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
            (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
