@@ -939,35 +939,51 @@ elif st.session_state.role == "producer":
 else:
     pages = ["Checkout"]
 
-# Header matching mockup: green bar with logout on right, menu below
-role_label = (st.session_state.role or "").replace("_"," ").title()
-st.markdown("""
-<style>
-    .block-container { padding-top: 0.25rem !important; }
-    div[data-testid="stHorizontalBlock"] > div:first-child { flex: 4; }
-</style>
-""", unsafe_allow_html=True)
+# Check for logout via query param
+if st.query_params.get("logout"):
+    st.query_params.clear()
+    logout()
 
-# Use a single HTML header and place the button via columns that sit on the green background
+# Header with logout link inside the green bar
+role_label = (st.session_state.role or "").replace("_"," ").title()
 st.markdown(f"""
-<div style="background:#1B4D3E; color:white; padding:8px 12px; margin:-0.25rem -1rem 0 -1rem; display:flex; align-items:center; justify-content:space-between;">
-    <div style="display:flex; align-items:center; gap:8px;">
-        <span style="font-size:1.3rem;">⛰️🌲</span>
+<style>
+    .block-container {{ padding-top: 0 !important; }}
+    .hdr {{
+        background: #1B4D3E;
+        color: white;
+        padding: 10px 14px;
+        margin: -1rem -1rem 0.5rem -1rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+    }}
+    .hdr a.logout {{
+        background: #c0392b;
+        color: white !important;
+        padding: 6px 14px;
+        border-radius: 6px;
+        text-decoration: none;
+        font-size: 0.85rem;
+        font-weight: 600;
+    }}
+</style>
+<div class="hdr">
+    <div style="display:flex; align-items:center; gap:10px;">
+        <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+            <path d="M3 26 L12 8 L18 18 L24 10 L29 26 Z" stroke="white" stroke-width="1.5" fill="none"/>
+            <circle cx="26" cy="6" r="2.5" stroke="white" stroke-width="1" fill="none"/>
+        </svg>
         <div>
             <div style="font-size:1.05rem; font-weight:700; line-height:1.1;">Farm Fresh Montana</div>
             <div style="font-size:0.65rem; opacity:0.85;">{role_label}</div>
         </div>
     </div>
+    <a class="logout" href="?logout=1">Logout</a>
 </div>
 """, unsafe_allow_html=True)
 
-# Logout button positioned at top-right via negative margin trick
-logout_col = st.columns([6, 1])[1]
-with logout_col:
-    if st.button("Logout", type="primary", key="top_logout"):
-        logout()
-
-# Full-width menu below
+# Menu below header
 page = st.selectbox("Menu", pages, index=pages.index(st.session_state.get("page", pages[0])) if st.session_state.get("page") in pages else 0, label_visibility="collapsed")
 st.session_state.page = page
 
@@ -2147,18 +2163,19 @@ elif st.session_state.role == "producer":
                 if cat != current_cat:
                     st.markdown(f"### {cat}")
                     current_cat = cat
-                cols = st.columns([0.6, 3, 1])
+                cols = st.columns([0.5, 2.5, 0.8, 1])
                 with cols[0]:
                     img = row.get("image_url") or ""
                     if str(img).startswith("data:"):
-                        st.image(img, width=40)
+                        st.image(img, width=36)
                     else:
                         st.caption("—")
                 with cols[1]:
                     st.write(f"**{row['name']}**")
-                    st.caption(f"On hand: {int(row['inventory'])}")
                 with cols[2]:
-                    produced[row['id']] = st.number_input("Produced", min_value=0, value=0, step=1, key=f"prod_{row['id']}")
+                    st.write(f"On hand: {int(row['inventory'])}")
+                with cols[3]:
+                    produced[row['id']] = st.number_input("Qty", min_value=0, value=0, step=1, key=f"prod_{row['id']}", label_visibility="collapsed")
             if st.button("Save to Inventory", type="primary"):
                 conn = get_conn()
                 c = conn.cursor()
