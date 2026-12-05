@@ -939,26 +939,35 @@ elif st.session_state.role == "producer":
 else:
     pages = ["Checkout"]
 
-# Green header at top with logo and logout on the right
+# Header matching mockup: green bar with logout on right, menu below
 role_label = (st.session_state.role or "").replace("_"," ").title()
-header_col1, header_col2 = st.columns([4, 1])
-with header_col1:
-    st.markdown(f"""
-    <div style="background:#1B4D3E; color:white; padding:10px 14px; margin:-0.5rem -1rem 0 -1rem; display:flex; align-items:center; gap:10px; border-radius:4px 0 0 4px;">
-        <span style="font-size:1.5rem;">⛰️🌲</span>
+st.markdown("""
+<style>
+    .block-container { padding-top: 0.25rem !important; }
+    div[data-testid="stHorizontalBlock"] > div:first-child { flex: 4; }
+</style>
+""", unsafe_allow_html=True)
+
+# Use a single HTML header and place the button via columns that sit on the green background
+st.markdown(f"""
+<div style="background:#1B4D3E; color:white; padding:8px 12px; margin:-0.25rem -1rem 0 -1rem; display:flex; align-items:center; justify-content:space-between;">
+    <div style="display:flex; align-items:center; gap:8px;">
+        <span style="font-size:1.3rem;">⛰️🌲</span>
         <div>
-            <div style="font-size:1.15rem; font-weight:700;">Farm Fresh Montana</div>
-            <div style="font-size:0.75rem; opacity:0.9;">{role_label}</div>
+            <div style="font-size:1.05rem; font-weight:700; line-height:1.1;">Farm Fresh Montana</div>
+            <div style="font-size:0.65rem; opacity:0.85;">{role_label}</div>
         </div>
     </div>
-    """, unsafe_allow_html=True)
-with header_col2:
-    st.markdown('<div style="background:#1B4D3E; padding:10px 8px; margin:-0.5rem -1rem 0 0; border-radius:0 4px 4px 0; text-align:right;">', unsafe_allow_html=True)
-    if st.button("Logout", type="primary", use_container_width=True):
-        logout()
-    st.markdown('</div>', unsafe_allow_html=True)
+</div>
+""", unsafe_allow_html=True)
 
-# Menu below header
+# Logout button positioned at top-right via negative margin trick
+logout_col = st.columns([6, 1])[1]
+with logout_col:
+    if st.button("Logout", type="primary", key="top_logout"):
+        logout()
+
+# Full-width menu below
 page = st.selectbox("Menu", pages, index=pages.index(st.session_state.get("page", pages[0])) if st.session_state.get("page") in pages else 0, label_visibility="collapsed")
 st.session_state.page = page
 
