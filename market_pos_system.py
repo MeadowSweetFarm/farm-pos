@@ -356,7 +356,7 @@ def get_smtp_config():
         "user": os.environ.get("SMTP_USER", "resend"),
         "password": os.environ.get("SMTP_PASS") or os.environ.get("RESEND_API_KEY"),
         "from_email": os.environ.get("FROM_EMAIL", "info@farmfreshmt.com"),
-        "debug": "loaded from environment"
+        "debug": f"SMTP_PASS set: {bool(os.environ.get('SMTP_PASS'))} | RESEND set: {bool(os.environ.get('RESEND_API_KEY'))}"
     }
 
 def send_email(to_email, subject, body):
