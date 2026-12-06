@@ -572,6 +572,7 @@ def logout():
     st.rerun()
 
 # Handle password reset link
+query_params = st.query_params
 if "reset" in query_params and st.session_state.role is None:
     reset_token = query_params["reset"]
     row = read_sql("SELECT id, email FROM customers WHERE login_token=?", get_conn(), params=(reset_token,))
@@ -595,7 +596,6 @@ if "reset" in query_params and st.session_state.role is None:
         st.stop()
 
 # Handle predelivery approval link
-query_params = st.query_params
 if "approve" in query_params and st.session_state.role is None:
     order_num = query_params["approve"]
     order = read_sql("SELECT * FROM predelivery_orders WHERE order_number=?", get_conn(), params=(order_num,))
