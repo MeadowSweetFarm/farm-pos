@@ -1314,6 +1314,16 @@ if st.session_state.role == "system_manager":
                     conn.close()
                     st.success("Producer updated.")
                     st.rerun()
+            # Producer QR
+            try:
+                import qrcode
+                qr = qrcode.make(f"https://www.farmfreshmt.com/?producer={int(row.id)}")
+                buf = io.BytesIO()
+                qr.save(buf, format="PNG")
+                st.image(buf.getvalue(), caption="Producer QR", width=120)
+                st.download_button("Download QR", buf.getvalue(), f"producer_{row.id}_qr.png")
+            except:
+                pass
 
     elif page == "Dashboard":
         st.header("System Dashboard")
@@ -1364,6 +1374,18 @@ if st.session_state.role == "system_manager":
                     st.success("Customer updated.")
                     st.rerun()
             st.download_button("Download Customers", customers.to_csv(index=False), "customers.csv")
+            # Show QR code
+            full = read_sql("SELECT login_token FROM customers WHERE id=?", get_conn(), params=(int(row.id),))
+            if not full.empty and full.iloc[0].get("login_token"):
+                try:
+                    import qrcode
+                    qr = qrcode.make(f"https://www.farmfreshmt.com/?login={full.iloc[0].login_token}")
+                    buf = io.BytesIO()
+                    qr.save(buf, format="PNG")
+                    st.image(buf.getvalue(), caption="Customer Login QR", width=120)
+                    st.download_button("Download QR", buf.getvalue(), f"customer_{row.id}_qr.png")
+                except:
+                    pass
 
     elif page == "Entries":
         st.header("Location Entries")
