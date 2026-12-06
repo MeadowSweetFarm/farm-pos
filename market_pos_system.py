@@ -522,11 +522,16 @@ try {
 # Minimal CSS so content is always visible + mobile friendly
 st.markdown("""
 <style>
-    .stApp, .stApp * { color: #1a1a1a !important; }
-    .stApp { background-color: #FFFFFF !important; }
+    .stApp { background-color: #FFFFFF !important; color: #1a1a1a !important; }
+    .stApp p, .stApp span, .stApp label, .stApp h1, .stApp h2, .stApp h3 { color: #1a1a1a !important; }
+    .stTextInput > div > div > input,
+    .stTextArea > div > div > textarea,
+    .stNumberInput > div > div > input,
+    .stSelectbox > div > div { background-color: #FFFFFF !important; color: #1a1a1a !important; }
     [data-testid="stSidebar"] { background-color: #1B4D3E; }
     [data-testid="stSidebar"] * { color: #FFFFFF !important; }
     .stButton > button { color: #FFFFFF !important; }
+    .hdr { margin-top: 1.5rem !important; }
     @media (max-width: 768px) {
         .stApp { padding: 0.5rem; }
         h1, h2, h3 { font-size: 1.3rem !important; }
