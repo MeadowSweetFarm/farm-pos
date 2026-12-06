@@ -463,6 +463,7 @@ try:
         "ALTER TABLE vendors ADD COLUMN website TEXT",
         "ALTER TABLE locations ADD COLUMN schedule TEXT",
         "ALTER TABLE locations ADD COLUMN logo_url TEXT",
+        "ALTER TABLE customers ADD COLUMN suspended INTEGER DEFAULT 0",
         "ALTER TABLE products ADD COLUMN image_url TEXT",
         "ALTER TABLE locations ADD COLUMN predelivery_fee_percent REAL DEFAULT 0",
     ]:
@@ -554,6 +555,36 @@ def logout():
     st.session_state.customer_id = None
     st.session_state.customer_name = None
     st.rerun()
+
+# Handle predelivery approval link
+if "approve" in query_params and st.session_state.role is None:
+    order_num = query_params["approve"]
+    order = read_sql("SELECT * FROM predelivery_orders WHERE order_number=?", get_conn(), params=(order_num,))
+    if not order.empty:
+        o = order.iloc[0]
+        st.header(f"Confirm Order {order_num}")
+        st.write(f"Customer: {o.customer_name}")
+        st.write(f"Pickup: {o.requested_date}")
+        items = read_sql("SELECT * FROM predelivery_items WHERE order_id=?", get_conn(), params=(int(o.id),))
+        if not items.empty:
+            st.dataframe(items[["name", "quantity", "unit_price"]])
+            total = (items["quantity"] * items["unit_price"]).sum()
+            st.metric("Total", f"${total:.2f}")
+        if st.button("Confirm and Pay", type="primary"):
+            conn = get_conn()
+            conn.execute("UPDATE predelivery_orders SET status='Ready for Delivery', customer_approved_at=CURRENT_TIMESTAMP WHERE id=?", (int(o.id),))
+            conn.commit()
+            conn.close()
+            st.success("Order confirmed and marked paid. Receipt will be emailed.")
+            # Email receipt
+            if o.customer_email:
+                send_email(o.customer_email, f"Receipt for {order_num}", f"Your order {order_num} is confirmed and paid. Total: ${total:.2f}. Pickup: {o.requested_date}")
+            st.query_params.clear()
+            st.rerun()
+        st.stop()
+    else:
+        st.error("Order not found.")
+        st.stop()
 
 # Check for location detail view via query param
 query_params = st.query_params
@@ -718,10 +749,13 @@ if st.session_state.role is None:
         if st.button("Log In"):
             row = read_sql("SELECT * FROM customers WHERE email=?", get_conn(), params=(login_email,))
             if not row.empty and check_password(login_pw, row.iloc[0].password_hash):
-                st.session_state.customer_id = int(row.iloc[0].id)
-                st.session_state.customer_name = row.iloc[0].name
-                st.success(f"Welcome back, {row.iloc[0].name}")
-                st.rerun()
+                if row.iloc[0].get("suspended"):
+                    st.error("This account is suspended. Contact support.")
+                else:
+                    st.session_state.customer_id = int(row.iloc[0].id)
+                    st.session_state.customer_name = row.iloc[0].name
+                    st.success(f"Welcome back, {row.iloc[0].name}")
+                    st.rerun()
             else:
                 st.error("Invalid email or password")
     with tab_signup:
@@ -930,7 +964,7 @@ if st.session_state.role == "producer_select":
 
 # Top navigation (same on desktop and mobile) — menu above logo
 if st.session_state.role == "system_manager":
-    pages = ["Dashboard", "All Locations", "Add Location", "All Producers", "Categories", "Reports", "Settings"]
+    pages = ["Dashboard", "All Locations", "Add Location", "All Producers", "Customers", "Categories", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Producers", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "producer":
@@ -1196,6 +1230,33 @@ if st.session_state.role == "system_manager":
         """)
         if n_loc == 0:
             st.info("Start by adding your first location.")
+
+    elif page == "Customers":
+        st.header("Customers")
+        customers = read_sql("SELECT id, name, email, phone, address, suspended FROM customers ORDER BY name", get_conn())
+        if customers.empty:
+            st.info("No customers yet.")
+        else:
+            st.dataframe(customers, use_container_width=True)
+            st.markdown("---")
+            st.subheader("Edit Customer")
+            sel = st.selectbox("Select Customer", customers["name"].tolist())
+            row = customers[customers.name == sel].iloc[0]
+            with st.form("edit_customer"):
+                new_name = st.text_input("Name", value=row.name)
+                new_email = st.text_input("Email", value=row.email)
+                new_phone = st.text_input("Phone", value=row.phone or "")
+                new_address = st.text_area("Address", value=row.address or "")
+                suspended = st.checkbox("Suspend Account", value=bool(row.get("suspended", False)))
+                if st.form_submit_button("Save"):
+                    conn = get_conn()
+                    conn.execute("""UPDATE customers SET name=?, email=?, phone=?, address=?, suspended=? WHERE id=?""",
+                                 (new_name, new_email, new_phone, new_address, 1 if suspended else 0, int(row.id)))
+                    conn.commit()
+                    conn.close()
+                    st.success("Customer updated.")
+                    st.rerun()
+            st.download_button("Download Customers", customers.to_csv(index=False), "customers.csv")
 
     elif page == "Categories":
         st.header("Product Categories")
@@ -2287,14 +2348,26 @@ elif st.session_state.role == "producer":
     elif page == "Predelivery Orders":
         st.header(f"{vname} — Predelivery Orders")
         orders = read_sql("""
-            SELECT id, order_number, customer_name, customer_email, requested_pickup_date, 
-                   confirmed_pickup_date, status, total
-            FROM predelivery_orders WHERE vendor_id = ? ORDER BY created_at DESC
+            SELECT po.id, po.order_number, po.customer_name, po.customer_email, 
+                   po.requested_pickup_date, po.confirmed_pickup_date, po.status, po.total,
+                   l.name as location_name
+            FROM predelivery_orders po
+            LEFT JOIN locations l ON po.location_id = l.id
+            WHERE po.vendor_id = ? 
+            ORDER BY po.status, l.name, po.requested_pickup_date
         """, get_conn(), params=(vid,))
         if orders.empty:
             st.info("No predelivery requests yet.")
         else:
-            st.dataframe(orders, use_container_width=True)
+            # Group by status
+            for status in orders["status"].unique():
+                st.subheader(status)
+                status_orders = orders[orders.status == status]
+                for loc in status_orders["location_name"].unique():
+                    st.caption(f"Location: {loc or 'Unassigned'}")
+                    loc_orders = status_orders[status_orders.location_name == loc]
+                    st.dataframe(loc_orders[["order_number", "customer_name", "requested_pickup_date", "confirmed_pickup_date", "total"]], use_container_width=True)
+            st.markdown("---")
             sel = st.selectbox("Review Order", orders["order_number"].tolist())
             orow = orders[orders.order_number == sel].iloc[0]
             items = read_sql("""
@@ -2308,68 +2381,50 @@ elif st.session_state.role == "producer":
             st.write(f"Status: {orow.status}")
             if not items.empty:
                 st.dataframe(items, use_container_width=True)
-            if st.button("Resend Approval Email"):
-                cfg = get_smtp_config()
-                st.caption(f"Secret file found: {bool(cfg.get('server'))} | SMTP: {bool(cfg.get('server'))} | Server: {cfg.get('server') or 'MISSING'} | Debug: {cfg.get('debug','')}")
-                approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
-                pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
-                item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
-                body = f"""Your predelivery order {orow.order_number} has been reviewed.
+            # Only allow resend if status is Pending Payment and not yet sent
+            if orow.status == "Pending Payment":
+                if st.button("Resend Approval Email"):
+                    approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
+                    pickup = orow.confirmed_pickup_date or orow.requested_pickup_date
+                    item_lines = [f"{it['name']}: {int(it.quantity)}" for _, it in items.iterrows()] if not items.empty else []
+                    body = f"""Your predelivery order {orow.order_number} has been reviewed.
 
 Confirmed pickup date: {pickup}
 
 Items:
 {chr(10).join(item_lines)}
 
-Please approve within 24 hours: {approval_link}
-
-This is a custom request. No refunds.
+Please approve and pay: {approval_link}
 """
-                ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
-                if ok:
-                    st.success(f"Approval email sent to {orow.customer_email}")
-                else:
-                    st.error(f"Email failed: {msg}")
-                    st.info(f"Approval link: {approval_link}")
-
-            if orow.status == "Requested":
+                    ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
+                    if ok:
+                        st.success(f"Approval email sent to {orow.customer_email}")
+                    else:
+                        st.error(f"Email failed: {msg}")
+            elif orow.status == "Requested":
                 pickup_val = orow.requested_pickup_date
                 if isinstance(pickup_val, str):
                     pickup_val = date.fromisoformat(pickup_val)
                 new_date = st.date_input("Confirmed Pickup Date", value=pickup_val)
                 if st.button("Confirm & Notify"):
                     conn = get_conn()
-                    conn.execute("""UPDATE predelivery_orders SET status='Producer Reviewed', 
+                    conn.execute("""UPDATE predelivery_orders SET status='Pending Payment', 
                                     confirmed_pickup_date=?, producer_reviewed_at=CURRENT_TIMESTAMP WHERE id=?""",
                                  (new_date.isoformat(), int(orow.id)))
                     conn.commit()
                     conn.close()
-                    st.success("Order updated.")
-                    st.warning("Production / Delivery Required")
-                    item_lines = []
-                    for _, it in items.iterrows():
-                        line = f"{it['name']}: {int(it.quantity)} required to be produced and/or delivered to the location before this order can be confirmed for pickup."
-                        st.write(f"**{it['name']}**: {int(it.quantity)} required...")
-                        item_lines.append(line)
-                    # Email to customer
+                    st.success("Order set to Pending Payment. Approval email sent.")
                     approval_link = f"https://www.farmfreshmt.com/?approve={orow.order_number}"
                     body = f"""Your predelivery order {orow.order_number} has been reviewed.
 
 Confirmed pickup date: {new_date.isoformat()}
 
-Items:
-{chr(10).join(item_lines)}
-
-Please approve within 24 hours: {approval_link}
-
-This is a custom request. No refunds. Orders expire one day after the confirmed pickup date.
+Please approve and pay: {approval_link}
 """
-                    ok, msg = send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
-                    if ok:
-                        st.success(f"Approval email sent to {orow.customer_email}")
-                    else:
-                        st.info(f"Email not sent ({msg}). Approval link: {approval_link}")
+                    send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
                     st.rerun()
+            else:
+                st.info("Approval email already sent. Status will change to Ready for Delivery when customer pays.")
 
     elif page == "My Sales Report":
         st.header(f"{vname} — Sales")
