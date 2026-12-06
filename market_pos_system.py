@@ -1008,7 +1008,8 @@ st.markdown(f"""
         background: #1B4D3E;
         color: white;
         padding: 10px 14px;
-        margin: 0 0 0.5rem 0;
+        margin: 0.5rem 0 0.5rem 0;
+        padding: 12px 14px;
         display: flex;
         align-items: center;
         justify-content: space-between;
