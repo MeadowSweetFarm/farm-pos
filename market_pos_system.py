@@ -557,6 +557,7 @@ def logout():
     st.rerun()
 
 # Handle predelivery approval link
+query_params = st.query_params
 if "approve" in query_params and st.session_state.role is None:
     order_num = query_params["approve"]
     order = read_sql("SELECT * FROM predelivery_orders WHERE order_number=?", get_conn(), params=(order_num,))
@@ -587,7 +588,6 @@ if "approve" in query_params and st.session_state.role is None:
         st.stop()
 
 # Check for location detail view via query param
-query_params = st.query_params
 if "location_id" in query_params and st.session_state.role is None:
     try:
         loc_id = int(query_params["location_id"])
