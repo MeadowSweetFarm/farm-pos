@@ -522,20 +522,16 @@ try {
 # Minimal CSS so content is always visible + mobile friendly
 st.markdown("""
 <style>
-    .stApp { background-color: #FFFFFF; }
+    .stApp, .stApp * { color: #1a1a1a !important; }
+    .stApp { background-color: #FFFFFF !important; }
     [data-testid="stSidebar"] { background-color: #1B4D3E; }
     [data-testid="stSidebar"] * { color: #FFFFFF !important; }
-    /* Mobile adjustments - keep columns horizontal for quantity rows */
+    .stButton > button { color: #FFFFFF !important; }
     @media (max-width: 768px) {
         .stApp { padding: 0.5rem; }
         h1, h2, h3 { font-size: 1.3rem !important; }
         .stButton > button { width: 100%; }
-        .stDataFrame { font-size: 0.85rem; }
     }
-    /* Keep inputs full width on small screens */
-    .stTextInput > div > div > input,
-    .stNumberInput > div > div > input,
-    .stSelectbox > div > div { width: 100%; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -1008,8 +1004,10 @@ st.markdown(f"""
         background: #1B4D3E;
         color: white;
         padding: 10px 14px;
-        margin: 0.5rem 0 0.5rem 0;
-        padding: 12px 14px;
+        margin: 1rem 0 0.5rem 0;
+        padding: 14px 14px;
+        color: #ffffff;
+        font-weight: 700;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1043,9 +1041,9 @@ st.markdown(f"""
 page = st.selectbox("Menu", pages, index=pages.index(st.session_state.get("page", pages[0])) if st.session_state.get("page") in pages else 0, label_visibility="collapsed")
 st.session_state.page = page
 
-st.caption(f"Logged in as: **{(st.session_state.role or '').upper().replace('_',' ')}**" + 
+st.markdown(f"<div style='color:#1B4D3E; font-weight:600;'>Logged in as: {(st.session_state.role or '').upper().replace('_',' ')}" + 
            (f" — {st.session_state.location_name}" if st.session_state.get("location_name") else "") +
-           (f" ({st.session_state.producer_name})" if st.session_state.role == "producer" else ""))
+           (f" ({st.session_state.producer_name})" if st.session_state.role == "producer" else "") + "</div>", unsafe_allow_html=True)
 
 # ==================== HELPER FUNCTIONS ====================
 def create_barcode_image(code):
@@ -1151,6 +1149,9 @@ if st.session_state.role == "system_manager":
                 new_phone = st.text_input("Phone", value=full.phone or "")
                 new_email = st.text_input("Email", value=full.email or "")
                 new_website = st.text_input("Website", value=full.website or "" if "website" in full else "")
+                if full.get("logo_url"):
+                    st.caption("Current logo:")
+                    st.image(full["logo_url"], width=150)
                 logo_file = st.file_uploader("Location Logo", type=["jpg","jpeg","png"])
                 if st.form_submit_button("Save", type="primary"):
                     logo_url = full.get("logo_url")
