@@ -479,6 +479,7 @@ try:
         "ALTER TABLE locations ADD COLUMN logo_url TEXT",
         "ALTER TABLE locations ADD COLUMN stripe_account_id TEXT",
         "ALTER TABLE customers ADD COLUMN suspended INTEGER DEFAULT 0",
+        "ALTER TABLE customers ADD COLUMN birthday DATE",
         "ALTER TABLE products ADD COLUMN image_url TEXT",
         "ALTER TABLE locations ADD COLUMN predelivery_fee_percent REAL DEFAULT 0",
     ]:
@@ -1350,7 +1351,7 @@ if st.session_state.role == "system_manager":
 
     elif page == "Customers":
         st.header("Customers")
-        customers = read_sql("SELECT id, name, email, phone, address, suspended FROM customers ORDER BY name", get_conn())
+        customers = read_sql("SELECT id, name, email, phone, address, birthday, suspended FROM customers ORDER BY name", get_conn())
         if customers.empty:
             st.info("No customers yet.")
         else:
@@ -1364,11 +1365,12 @@ if st.session_state.role == "system_manager":
                 new_email = st.text_input("Email", value=row.email)
                 new_phone = st.text_input("Phone", value=row.phone or "")
                 new_address = st.text_area("Address", value=row.address or "")
+                bday = st.date_input("Birthday", value=None if pd.isna(row.get("birthday")) else row.birthday)
                 suspended = st.checkbox("Suspend Account", value=bool(row.get("suspended", False)))
                 if st.form_submit_button("Save"):
                     conn = get_conn()
-                    conn.execute("""UPDATE customers SET name=?, email=?, phone=?, address=?, suspended=? WHERE id=?""",
-                                 (new_name, new_email, new_phone, new_address, 1 if suspended else 0, int(row.id)))
+                    conn.execute("""UPDATE customers SET name=?, email=?, phone=?, address=?, birthday=?, suspended=? WHERE id=?""",
+                                 (new_name, new_email, new_phone, new_address, bday.isoformat() if bday else None, 1 if suspended else 0, int(row.id)))
                     conn.commit()
                     conn.close()
                     st.success("Customer updated.")
@@ -1386,6 +1388,27 @@ if st.session_state.role == "system_manager":
                     st.download_button("Download QR", buf.getvalue(), f"customer_{row.id}_qr.png")
                 except:
                     pass
+            # Order history
+            st.markdown("---")
+            st.subheader("Order History")
+            tab_pre, tab_loc = st.tabs(["Predelivery", "Location Orders"])
+            with tab_pre:
+                pre = read_sql("""SELECT order_number, status, requested_pickup_date, total 
+                                  FROM predelivery_orders WHERE customer_email=? ORDER BY created_at DESC""",
+                               get_conn(), params=(row.email,))
+                if pre.empty:
+                    st.info("No predelivery orders.")
+                else:
+                    st.dataframe(pre, use_container_width=True)
+            with tab_loc:
+                loc_orders = read_sql("""SELECT s.sale_date, l.name as location, s.total_amount, s.payment_method
+                                         FROM sales s JOIN locations l ON s.location_id = l.id
+                                         WHERE s.customer_email=? ORDER BY s.sale_date DESC""",
+                                      get_conn(), params=(row.email,))
+                if loc_orders.empty:
+                    st.info("No location orders.")
+                else:
+                    st.dataframe(loc_orders, use_container_width=True)
 
     elif page == "Entries":
         st.header("Location Entries")
