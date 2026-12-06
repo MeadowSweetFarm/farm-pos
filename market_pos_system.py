@@ -649,6 +649,9 @@ if "location_id" in query_params and st.session_state.role is None:
 
 # Customer predelivery order review (when logged in)
 if st.session_state.get("customer_id") and st.session_state.get("role") is None:
+    if st.button("← Back to Home"):
+        st.session_state.customer_id = None
+        st.rerun()
     st.header("My Predelivery Orders")
     orders = read_sql("""SELECT * FROM predelivery_orders 
                          WHERE customer_email = (SELECT email FROM customers WHERE id=?)
@@ -657,25 +660,29 @@ if st.session_state.get("customer_id") and st.session_state.get("role") is None:
     if orders.empty:
         st.info("No predelivery orders yet.")
     else:
-        for _, orow in orders.iterrows():
-            with st.expander(f"{orow.order_number} — {orow.status} — Pickup {orow.requested_pickup_date}"):
+        open_orders = orders[~orders.status.isin(["Ready for Delivery", "Picked Up", "Completed"])]
+        history = orders[orders.status.isin(["Ready for Delivery", "Picked Up", "Completed"])]
+        for _, orow in open_orders.iterrows():
+            with st.expander(f"{orow.order_number} — {orow.status} — Pickup {orow.requested_pickup_date}", expanded=True):
                 st.write(f"Status: {orow.status}")
                 items = read_sql("""SELECT p.name, pi.quantity, pi.unit_price 
                                     FROM predelivery_items pi JOIN products p ON pi.product_id=p.id
                                     WHERE pi.order_id=?""", get_conn(), params=(int(orow.id),))
                 if not items.empty:
                     st.dataframe(items, use_container_width=True)
-                if orow.status == "Producer Reviewed":
+                if orow.status in ("Producer Reviewed", "Pending Payment"):
                     if st.button(f"Confirm & Complete {orow.order_number}", key=f"conf_{orow.id}"):
                         conn = get_conn()
-                        conn.execute("""UPDATE predelivery_orders SET status='Confirmed', 
+                        conn.execute("""UPDATE predelivery_orders SET status='Ready for Delivery', 
                                         customer_approved_at=CURRENT_TIMESTAMP WHERE id=?""", (int(orow.id),))
                         conn.commit()
                         conn.close()
                         st.success(f"Order {orow.order_number} confirmed. Receipt will be emailed.")
                         st.rerun()
-                elif orow.status == "Confirmed":
-                    st.success("Order confirmed. Pick up at the location on the confirmed date.")
+        if not history.empty:
+            with st.expander("History"):
+                for _, orow in history.iterrows():
+                    st.write(f"{orow.order_number} — {orow.status} — Pickup {orow.requested_pickup_date}")
     st.stop()
     st.session_state.role = None
     st.session_state.vendor_id = None
@@ -784,34 +791,37 @@ if st.session_state.role is None:
     with tab_login:
         login_email = st.text_input("Email", key="cust_login_email")
         login_pw = st.text_input("Password", type="password", key="cust_login_pw")
-        if st.button("Log In"):
-            row = read_sql("SELECT * FROM customers WHERE email=?", get_conn(), params=(login_email,))
-            if not row.empty and check_password(login_pw, row.iloc[0].password_hash):
-                if row.iloc[0].get("suspended"):
-                    st.error("This account is suspended. Contact support.")
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Log In"):
+                row = read_sql("SELECT * FROM customers WHERE email=?", get_conn(), params=(login_email,))
+                if not row.empty and check_password(login_pw, row.iloc[0].password_hash):
+                    if row.iloc[0].get("suspended"):
+                        st.error("This account is suspended. Contact support.")
+                    else:
+                        st.session_state.customer_id = int(row.iloc[0].id)
+                        st.session_state.customer_name = row.iloc[0].name
+                        st.success(f"Welcome back, {row.iloc[0].name}")
+                        st.rerun()
                 else:
-                    st.session_state.customer_id = int(row.iloc[0].id)
-                    st.session_state.customer_name = row.iloc[0].name
-                    st.success(f"Welcome back, {row.iloc[0].name}")
-                    st.rerun()
-            else:
-                st.error("Invalid email or password")
-        if st.button("Forgot Password"):
-            if login_email:
-                row = read_sql("SELECT id, email FROM customers WHERE email=?", get_conn(), params=(login_email,))
-                if not row.empty:
-                    reset_token = ''.join(random.choices(string.ascii_letters + string.digits, k=32))
-                    conn = get_conn()
-                    conn.execute("UPDATE customers SET login_token=? WHERE id=?", (reset_token, int(row.iloc[0].id)))
-                    conn.commit()
-                    conn.close()
-                    reset_link = f"https://www.farmfreshmt.com/?reset={reset_token}"
-                    send_email(login_email, "Reset your Farm Fresh Montana password", f"Click to reset your password: {reset_link}")
-                    st.success("Reset link sent to your email.")
+                    st.error("Invalid email or password")
+        with col2:
+            if st.button("Forgot Password"):
+                if login_email:
+                    row = read_sql("SELECT id, email FROM customers WHERE email=?", get_conn(), params=(login_email,))
+                    if not row.empty:
+                        reset_token = ''.join(random.choices(string.ascii_letters + string.digits, k=32))
+                        conn = get_conn()
+                        conn.execute("UPDATE customers SET login_token=? WHERE id=?", (reset_token, int(row.iloc[0].id)))
+                        conn.commit()
+                        conn.close()
+                        reset_link = f"https://www.farmfreshmt.com/?reset={reset_token}"
+                        send_email(login_email, "Reset your Farm Fresh Montana password", f"Click to reset your password: {reset_link}")
+                        st.success("Reset link sent to your email.")
+                    else:
+                        st.error("Email not found.")
                 else:
-                    st.error("Email not found.")
-            else:
-                st.warning("Enter your email first.")
+                    st.warning("Enter your email first.")
     with tab_signup:
         su_name = st.text_input("Name *")
         su_email = st.text_input("Email *")
@@ -1028,7 +1038,7 @@ if st.session_state.role == "producer_select":
 if st.session_state.role == "system_manager":
     pages = ["Dashboard", "All Locations", "Add Location", "All Producers", "Customers", "Entries", "Categories", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
-    pages = ["Location Dashboard", "Location Information", "Producers", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
+    pages = ["Location Dashboard", "Location Information", "Producers", "All Inventory", "Checkout / POS", "Pickup", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "producer":
     pages = ["My Inventory", "Add Production", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report"]
 else:
@@ -1821,6 +1831,37 @@ elif st.session_state.role == "location_admin":
             if st.button("Close Receipt"):
                 st.session_state.last_receipt = None
                 st.rerun()
+
+    elif page == "Pickup":
+        st.header(f"{loc_name} — Predelivery Pickup")
+        order_num = st.text_input("Enter Order Number", placeholder="PRE-XXXXXX")
+        if order_num:
+            order = read_sql("""SELECT * FROM predelivery_orders 
+                                WHERE order_number=? AND location_id=?""", get_conn(), params=(order_num.strip(), loc_id))
+            if order.empty:
+                st.error("Order not found at this location.")
+            else:
+                o = order.iloc[0]
+                st.write(f"Customer: {o.customer_name}")
+                st.write(f"Status: {o.status}")
+                st.write(f"Pickup Date: {o.confirmed_pickup_date or o.requested_pickup_date}")
+                items = read_sql("""SELECT p.name, pi.quantity, pi.unit_price 
+                                    FROM predelivery_items pi JOIN products p ON pi.product_id=p.id
+                                    WHERE pi.order_id=?""", get_conn(), params=(int(o.id),))
+                if not items.empty:
+                    st.dataframe(items, use_container_width=True)
+                if o.status == "Ready for Delivery":
+                    if st.button("Mark as Picked Up", type="primary"):
+                        conn = get_conn()
+                        conn.execute("UPDATE predelivery_orders SET status='Picked Up' WHERE id=?", (int(o.id),))
+                        conn.commit()
+                        conn.close()
+                        st.success(f"Order {order_num} marked as picked up.")
+                        st.rerun()
+                elif o.status == "Picked Up":
+                    st.info("This order has already been picked up.")
+                else:
+                    st.warning("Order is not ready for pickup yet.")
 
     elif page == "Settlements & Payments":
         st.header(f"{loc_name} — Settlements")
