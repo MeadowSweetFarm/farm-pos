@@ -679,6 +679,14 @@ if st.session_state.get("customer_id") and st.session_state.get("role") is None:
                         conn.close()
                         st.success(f"Order {orow.order_number} confirmed. Receipt will be emailed.")
                         st.rerun()
+                elif orow.status == "Ready for Delivery":
+                    if st.button(f"Mark as Picked Up", key=f"pick_{orow.id}"):
+                        conn = get_conn()
+                        conn.execute("UPDATE predelivery_orders SET status='Picked Up' WHERE id=?", (int(orow.id),))
+                        conn.commit()
+                        conn.close()
+                        st.success(f"Order {orow.order_number} marked as picked up.")
+                        st.rerun()
         if not history.empty:
             with st.expander("History"):
                 for _, orow in history.iterrows():
@@ -1993,58 +2001,88 @@ elif False:  # was: st.session_state.role in ("producer", "customer")
 
     elif page == "Checkout / POS":
         st.header("Checkout")
-        try:
-            st.image("farm_fresh_montana_logo.jpg", width=400)
-        except:
-            pass
-        if "cart" not in st.session_state:
-            st.session_state.cart = []
-        barcode_input = st.text_input("Scan or type barcode")
-        if barcode_input:
-            prod = read_sql("""
-                SELECT p.id, p.name, p.price, p.inventory, p.vendor_id, v.name as producer_name
-                FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.barcode=?
-            """, get_conn(), params=(barcode_input,))
-            if not prod.empty and prod.iloc[0].inventory > 0:
-                p = prod.iloc[0]
-                existing = next((i for i in st.session_state.cart if i["product_id"]==p.id), None)
-                if existing:
-                    if existing["qty"] < p.inventory:
-                        existing["qty"] += 1
+        tab_checkout, tab_pickup = st.tabs(["Scan Items", "Pickup Order"])
+        with tab_checkout:
+            try:
+                st.image("farm_fresh_montana_logo.jpg", width=400)
+            except:
+                pass
+            if "cart" not in st.session_state:
+                st.session_state.cart = []
+            barcode_input = st.text_input("Scan or type barcode")
+            if barcode_input:
+                prod = read_sql("""
+                    SELECT p.id, p.name, p.price, p.inventory, p.vendor_id, v.name as producer_name
+                    FROM products p JOIN vendors v ON p.vendor_id=v.id WHERE p.barcode=?
+                """, get_conn(), params=(barcode_input,))
+                if not prod.empty and prod.iloc[0].inventory > 0:
+                    p = prod.iloc[0]
+                    existing = next((i for i in st.session_state.cart if i["product_id"]==p.id), None)
+                    if existing:
+                        if existing["qty"] < p.inventory:
+                            existing["qty"] += 1
+                    else:
+                        st.session_state.cart.append({
+                            "product_id": int(p.id), "name": p.name, "price": float(p.price),
+                            "qty": 1, "vendor_id": int(p.vendor_id), "producer_name": p.producer_name
+                        })
+                    st.success(f"Added {p.name}")
+                    st.rerun()
                 else:
-                    st.session_state.cart.append({
-                        "product_id": int(p.id), "name": p.name, "price": float(p.price),
-                        "qty": 1, "vendor_id": int(p.vendor_id), "producer_name": p.producer_name
-                    })
-                st.success(f"Added {p.name}")
-                st.rerun()
-            else:
-                st.error("Not found or out of stock")
-        if st.session_state.cart:
-            cart_df = pd.DataFrame(st.session_state.cart)
-            cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
-            st.dataframe(cart_df[["producer_name","name","qty","price","line_total"]], use_container_width=True)
-            total = cart_df["line_total"].sum()
-            st.metric("Total", f"${total:.2f}")
-            if st.button("✅ Process Sale", type="primary"):
-                conn = get_conn()
-                c = conn.cursor()
-                c.execute("INSERT INTO sales (total_amount, payment_method) VALUES (?,?)", (total, "Cash/Card"))
-                sale_id = c.lastrowid
-                for item in st.session_state.cart:
-                    c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
-                                 VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
-                                 item["qty"], item["price"], item["price"]*item["qty"]))
-                    c.execute("UPDATE products SET inventory = inventory - ? WHERE id=?", (item["qty"], item["product_id"]))
-                    log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
-                conn.commit()
-                conn.close()
-                st.success(f"Sale #{sale_id} for ${total:.2f}")
-                st.session_state.cart = []
-                st.rerun()
-            if st.button("Clear Cart"):
-                st.session_state.cart = []
-                st.rerun()
+                    st.error("Not found or out of stock")
+            if st.session_state.cart:
+                cart_df = pd.DataFrame(st.session_state.cart)
+                cart_df["line_total"] = cart_df["price"] * cart_df["qty"]
+                st.dataframe(cart_df[["producer_name","name","qty","price","line_total"]], use_container_width=True)
+                total = cart_df["line_total"].sum()
+                st.metric("Total", f"${total:.2f}")
+                if st.button("✅ Process Sale", type="primary"):
+                    conn = get_conn()
+                    c = conn.cursor()
+                    c.execute("INSERT INTO sales (total_amount, payment_method) VALUES (?,?)", (total, "Cash/Card"))
+                    sale_id = c.lastrowid
+                    for item in st.session_state.cart:
+                        c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
+                                     VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
+                                     item["qty"], item["price"], item["price"]*item["qty"]))
+                        c.execute("UPDATE products SET inventory = inventory - ? WHERE id=?", (item["qty"], item["product_id"]))
+                        log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
+                    conn.commit()
+                    conn.close()
+                    st.success(f"Sale #{sale_id} for ${total:.2f}")
+                    st.session_state.cart = []
+                    st.rerun()
+                if st.button("Clear Cart"):
+                    st.session_state.cart = []
+                    st.rerun()
+        with tab_pickup:
+            st.subheader("Pickup Predelivery Order")
+            order_num = st.text_input("Enter Order Number", placeholder="PRE-XXXXXX", key="cust_pickup")
+            if order_num:
+                order = read_sql("SELECT * FROM predelivery_orders WHERE order_number=?", get_conn(), params=(order_num.strip(),))
+                if order.empty:
+                    st.error("Order not found.")
+                else:
+                    o = order.iloc[0]
+                    st.write(f"Customer: {o.customer_name}")
+                    st.write(f"Status: {o.status}")
+                    items = read_sql("""SELECT p.name, pi.quantity FROM predelivery_items pi 
+                                        JOIN products p ON pi.product_id=p.id WHERE pi.order_id=?""", 
+                                     get_conn(), params=(int(o.id),))
+                    if not items.empty:
+                        st.dataframe(items, use_container_width=True)
+                    if o.status == "Ready for Delivery":
+                        if st.button("Mark as Picked Up", type="primary"):
+                            conn = get_conn()
+                            conn.execute("UPDATE predelivery_orders SET status='Picked Up' WHERE id=?", (int(o.id),))
+                            conn.commit()
+                            conn.close()
+                            st.success("Order marked as picked up.")
+                            st.rerun()
+                    elif o.status == "Picked Up":
+                        st.info("Already picked up.")
+                    else:
+                        st.warning("Order is not ready for pickup.")
 
     elif page == "Settlements & Payments":
         st.header("Settlements & Stripe Payouts")
