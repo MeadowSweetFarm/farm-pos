@@ -571,6 +571,29 @@ def logout():
     st.session_state.customer_name = None
     st.rerun()
 
+# Handle password reset link
+if "reset" in query_params and st.session_state.role is None:
+    reset_token = query_params["reset"]
+    row = read_sql("SELECT id, email FROM customers WHERE login_token=?", get_conn(), params=(reset_token,))
+    if not row.empty:
+        st.header("Reset Password")
+        new_pw = st.text_input("New Password", type="password")
+        confirm_pw = st.text_input("Confirm Password", type="password")
+        if st.button("Set New Password"):
+            if new_pw and new_pw == confirm_pw and len(new_pw) >= 7:
+                conn = get_conn()
+                conn.execute("UPDATE customers SET password_hash=?, login_token=NULL WHERE id=?", (hash_password(new_pw), int(row.iloc[0].id)))
+                conn.commit()
+                conn.close()
+                st.success("Password updated. You can now log in.")
+                st.query_params.clear()
+            else:
+                st.error("Passwords must match and be at least 7 characters.")
+        st.stop()
+    else:
+        st.error("Invalid or expired reset link.")
+        st.stop()
+
 # Handle predelivery approval link
 query_params = st.query_params
 if "approve" in query_params and st.session_state.role is None:
@@ -773,6 +796,22 @@ if st.session_state.role is None:
                     st.rerun()
             else:
                 st.error("Invalid email or password")
+        if st.button("Forgot Password"):
+            if login_email:
+                row = read_sql("SELECT id, email FROM customers WHERE email=?", get_conn(), params=(login_email,))
+                if not row.empty:
+                    reset_token = ''.join(random.choices(string.ascii_letters + string.digits, k=32))
+                    conn = get_conn()
+                    conn.execute("UPDATE customers SET login_token=? WHERE id=?", (reset_token, int(row.iloc[0].id)))
+                    conn.commit()
+                    conn.close()
+                    reset_link = f"https://www.farmfreshmt.com/?reset={reset_token}"
+                    send_email(login_email, "Reset your Farm Fresh Montana password", f"Click to reset your password: {reset_link}")
+                    st.success("Reset link sent to your email.")
+                else:
+                    st.error("Email not found.")
+            else:
+                st.warning("Enter your email first.")
     with tab_signup:
         su_name = st.text_input("Name *")
         su_email = st.text_input("Email *")
@@ -1170,6 +1209,13 @@ if st.session_state.role == "system_manager":
                         img.save(buf, format="PNG")
                         logo_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
                     conn = get_conn()
+                    # Only update name if it changed and is unique
+                    if new_name != full.name:
+                        existing = read_sql("SELECT id FROM locations WHERE name=? AND id!=?", conn, params=(new_name, int(row.id)))
+                        if not existing.empty:
+                            st.error("A location with that name already exists.")
+                            conn.close()
+                            st.stop()
                     conn.execute("UPDATE locations SET name=?, address=?, phone=?, email=?, website=?, logo_url=? WHERE id=?",
                                  (new_name, new_address, new_phone, new_email, new_website or None, logo_url, int(row.id)))
                     conn.commit()
