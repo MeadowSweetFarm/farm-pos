@@ -477,6 +477,7 @@ try:
         "ALTER TABLE vendors ADD COLUMN website TEXT",
         "ALTER TABLE locations ADD COLUMN schedule TEXT",
         "ALTER TABLE locations ADD COLUMN logo_url TEXT",
+        "ALTER TABLE locations ADD COLUMN stripe_account_id TEXT",
         "ALTER TABLE customers ADD COLUMN suspended INTEGER DEFAULT 0",
         "ALTER TABLE products ADD COLUMN image_url TEXT",
         "ALTER TABLE locations ADD COLUMN predelivery_fee_percent REAL DEFAULT 0",
@@ -1211,6 +1212,7 @@ if st.session_state.role == "system_manager":
                 new_phone = st.text_input("Phone", value=full.phone or "")
                 new_email = st.text_input("Email", value=full.email or "")
                 new_website = st.text_input("Website", value=full.website or "" if "website" in full else "")
+                new_stripe = st.text_input("Stripe Account ID", value=full.get("stripe_account_id") or "")
                 if full.get("logo_url"):
                     st.caption("Current logo:")
                     st.image(full["logo_url"], width=150)
@@ -1234,8 +1236,8 @@ if st.session_state.role == "system_manager":
                             st.error("A location with that name already exists.")
                             conn.close()
                             st.stop()
-                    conn.execute("UPDATE locations SET name=?, address=?, phone=?, email=?, website=?, logo_url=? WHERE id=?",
-                                 (new_name, new_address, new_phone, new_email, new_website or None, logo_url, int(row.id)))
+                    conn.execute("UPDATE locations SET name=?, address=?, phone=?, email=?, website=?, logo_url=?, stripe_account_id=? WHERE id=?",
+                                 (new_name, new_address, new_phone, new_email, new_website or None, logo_url, new_stripe or None, int(row.id)))
                     conn.commit()
                     conn.close()
                     st.success("Location updated.")
@@ -1255,6 +1257,7 @@ if st.session_state.role == "system_manager":
             admin_phone = st.text_input("Admin Phone")
             admin_email = st.text_input("Admin Email")
             admin_pin = st.text_input("Admin PIN", value="1234")
+            stripe_id = st.text_input("Stripe Account ID (for location fees)")
             logo_file = st.file_uploader("Location Logo (optional)", type=["jpg","jpeg","png"])
             if st.form_submit_button("Create Location") and name:
                 logo_url = None
@@ -1270,9 +1273,9 @@ if st.session_state.role == "system_manager":
                 try:
                     conn = get_conn()
                     conn.execute("""INSERT INTO locations 
-                        (name, address, phone, email, website, admin_name, admin_address, admin_phone, admin_email, admin_pin, logo_url)
-                        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                                 (name, address, phone, email, website or None, admin_name, admin_address, admin_phone, admin_email, admin_pin, logo_url))
+                        (name, address, phone, email, website, admin_name, admin_address, admin_phone, admin_email, admin_pin, logo_url, stripe_account_id)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 (name, address, phone, email, website or None, admin_name, admin_address, admin_phone, admin_email, admin_pin, logo_url, stripe_id or None))
                     conn.commit()
                     conn.close()
                     st.success(f"Location '{name}' created.")
