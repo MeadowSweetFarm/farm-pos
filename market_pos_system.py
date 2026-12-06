@@ -217,6 +217,13 @@ def init_db():
             login_token TEXT UNIQUE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS location_entries (
+            id SERIAL PRIMARY KEY,
+            customer_id INTEGER,
+            location_id INTEGER,
+            arrived_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            method TEXT DEFAULT 'QR'
+        )''')
     else:
         # Original SQLite schema
         c.execute('''CREATE TABLE IF NOT EXISTS locations (
@@ -318,6 +325,13 @@ def init_db():
             password_hash TEXT NOT NULL,
             login_token TEXT UNIQUE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS location_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER,
+            location_id INTEGER,
+            arrived_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            method TEXT DEFAULT 'QR'
         )''')
     conn.commit()
     conn.close()
@@ -774,7 +788,15 @@ if st.session_state.role is None:
                 try:
                     token = create_customer(su_name, su_email, su_pw, su_phone, su_addr)
                     st.success("Account created. Check your email for a welcome message and QR code.")
-                    # Welcome email would be sent here
+                    # Generate QR code
+                    try:
+                        import qrcode
+                        qr = qrcode.make(f"https://www.farmfreshmt.com/?login={token}")
+                        buf = io.BytesIO()
+                        qr.save(buf, format="PNG")
+                        st.image(buf.getvalue(), caption="Your login QR code", width=150)
+                    except:
+                        pass
                 except Exception as e:
                     st.error(f"Could not create account: {e}")
     
@@ -964,7 +986,7 @@ if st.session_state.role == "producer_select":
 
 # Top navigation (same on desktop and mobile) — menu above logo
 if st.session_state.role == "system_manager":
-    pages = ["Dashboard", "All Locations", "Add Location", "All Producers", "Customers", "Categories", "Reports", "Settings"]
+    pages = ["Dashboard", "All Locations", "Add Location", "All Producers", "Customers", "Entries", "Categories", "Reports", "Settings"]
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Producers", "All Inventory", "Checkout / POS", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "producer":
@@ -986,7 +1008,7 @@ st.markdown(f"""
         background: #1B4D3E;
         color: white;
         padding: 10px 14px;
-        margin: 0 -1rem 0.5rem -1rem;
+        margin: 0 0 0.5rem 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1128,10 +1150,21 @@ if st.session_state.role == "system_manager":
                 new_phone = st.text_input("Phone", value=full.phone or "")
                 new_email = st.text_input("Email", value=full.email or "")
                 new_website = st.text_input("Website", value=full.website or "" if "website" in full else "")
+                logo_file = st.file_uploader("Location Logo", type=["jpg","jpeg","png"])
                 if st.form_submit_button("Save", type="primary"):
+                    logo_url = full.get("logo_url")
+                    if logo_file:
+                        import base64
+                        from PIL import Image
+                        import io
+                        img = Image.open(io.BytesIO(logo_file.getvalue()))
+                        img.thumbnail((300, 150))
+                        buf = io.BytesIO()
+                        img.save(buf, format="PNG")
+                        logo_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
                     conn = get_conn()
-                    conn.execute("UPDATE locations SET name=?, address=?, phone=?, email=?, website=? WHERE id=?",
-                                 (new_name, new_address, new_phone, new_email, new_website or None, int(row.id)))
+                    conn.execute("UPDATE locations SET name=?, address=?, phone=?, email=?, website=?, logo_url=? WHERE id=?",
+                                 (new_name, new_address, new_phone, new_email, new_website or None, logo_url, int(row.id)))
                     conn.commit()
                     conn.close()
                     st.success("Location updated.")
@@ -1257,6 +1290,22 @@ if st.session_state.role == "system_manager":
                     st.success("Customer updated.")
                     st.rerun()
             st.download_button("Download Customers", customers.to_csv(index=False), "customers.csv")
+
+    elif page == "Entries":
+        st.header("Location Entries")
+        st.caption("Entries logged when customers arrive (Brivo webhook or manual).")
+        entries = read_sql("""
+            SELECT e.arrived_at, c.name as customer, l.name as location, e.method
+            FROM location_entries e
+            LEFT JOIN customers c ON e.customer_id = c.id
+            LEFT JOIN locations l ON e.location_id = l.id
+            ORDER BY e.arrived_at DESC
+        """, get_conn())
+        if entries.empty:
+            st.info("No entries yet. Entries will appear here when the Brivo webhook is connected.")
+        else:
+            st.dataframe(entries, use_container_width=True)
+            st.download_button("Download Entries", entries.to_csv(index=False), "entries.csv")
 
     elif page == "Categories":
         st.header("Product Categories")
