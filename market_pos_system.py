@@ -654,6 +654,9 @@ if st.session_state.get("customer_id") and st.session_state.get("role") is None:
     if st.button("← Back to Home"):
         st.session_state.customer_id = None
         st.rerun()
+    if st.button("New Predelivery Order"):
+        st.session_state.predelivery_mode = True
+        st.rerun()
     st.header("My Predelivery Orders")
     orders = read_sql("""SELECT * FROM predelivery_orders 
                          WHERE customer_email = (SELECT email FROM customers WHERE id=?)
@@ -2638,7 +2641,7 @@ Please approve and pay: {approval_link}
                 if st.button("Confirm & Notify"):
                     conn = get_conn()
                     conn.execute("""UPDATE predelivery_orders SET status='Pending Payment', 
-                                    confirmed_pickup_date=?, producer_reviewed_at=CURRENT_TIMESTAMP WHERE id=?""",
+                                    confirmed_pickup_date=? WHERE id=?""",
                                  (new_date.isoformat(), int(orow.id)))
                     conn.commit()
                     conn.close()
