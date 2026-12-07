@@ -630,7 +630,6 @@ if "approve" in query_params and st.session_state.role is None:
                 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY")
                 if stripe.api_key:
                     session = stripe.checkout.Session.create(
-                        payment_method_types=["card"],
                         line_items=[{
                             "price_data": {
                                 "currency": "usd",
