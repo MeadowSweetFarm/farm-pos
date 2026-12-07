@@ -1763,9 +1763,16 @@ elif st.session_state.role == "location_admin":
     elif page == "Checkout / POS":
         # Show location logo if available
         loc_logo = read_sql("SELECT logo_url FROM locations WHERE id=?", get_conn(), params=(loc_id,))
-        if not loc_logo.empty and loc_logo.iloc[0].get("logo_url"):
-            st.image(loc_logo.iloc[0]["logo_url"], width=180)
-        st.header(f"{loc_name} — Checkout")
+        logo = loc_logo.iloc[0].get("logo_url") if not loc_logo.empty else None
+        cols = st.columns([1, 3])
+        with cols[0]:
+            if logo:
+                st.image(logo, width=120)
+        with cols[1]:
+            st.header(loc_name)
+        tab_scan, tab_pickup = st.tabs(["Scan Items", "Pickup Order"])
+        with tab_scan:
+            st.header("Checkout")
         
         if "cart" not in st.session_state:
             st.session_state.cart = []
@@ -1961,6 +1968,34 @@ elif st.session_state.role == "location_admin":
                     st.info("This order has already been picked up.")
                 else:
                     st.warning("Order is not ready for pickup yet.")
+        with tab_pickup:
+            st.subheader("Pickup Predelivery Order")
+            order_num = st.text_input("Enter Order Number", placeholder="PRE-XXXXXX", key="loc_pickup")
+            if order_num:
+                order = read_sql("SELECT * FROM predelivery_orders WHERE order_number=?", get_conn(), params=(order_num.strip(),))
+                if order.empty:
+                    st.error("Order not found.")
+                else:
+                    o = order.iloc[0]
+                    st.write(f"Customer: {o.customer_name}")
+                    st.write(f"Status: {o.status}")
+                    items = read_sql("""SELECT p.name, pi.quantity FROM predelivery_items pi 
+                                        JOIN products p ON pi.product_id=p.id WHERE pi.order_id=?""", 
+                                     get_conn(), params=(int(o.id),))
+                    if not items.empty:
+                        st.dataframe(items, use_container_width=True)
+                    if o.status == "Ready for Delivery":
+                        if st.button("Mark as Picked Up", type="primary", key="loc_pick_btn"):
+                            conn = get_conn()
+                            conn.execute("UPDATE predelivery_orders SET status='Picked Up' WHERE id=?", (int(o.id),))
+                            conn.commit()
+                            conn.close()
+                            st.success("Order marked as picked up.")
+                            st.rerun()
+                    elif o.status == "Picked Up":
+                        st.info("Already picked up.")
+                    else:
+                        st.warning("Order is not ready for pickup.")
 
     elif page == "Settlements & Payments":
         st.header(f"{loc_name} — Settlements")
