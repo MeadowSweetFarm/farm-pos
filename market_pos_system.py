@@ -1149,6 +1149,10 @@ st.markdown(f"<div style='color:#1B4D3E; font-weight:600;'>Logged in as: {(st.se
            (f" ({st.session_state.producer_name})" if st.session_state.role == "producer" else "") + "</div>", unsafe_allow_html=True)
 
 # ==================== HELPER FUNCTIONS ====================
+def generate_barcode():
+    import uuid
+    return "FFM" + uuid.uuid4().hex[:9].upper()
+
 def create_barcode_image(code):
     try:
         bc = barcode.get('code128', code, writer=ImageWriter())
@@ -2327,11 +2331,12 @@ elif st.session_state.role == "producer":
             cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
             cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
             category = st.selectbox("Category", cat_options)
+            barcode_input = st.text_input("Barcode (leave blank to auto-generate)")
             image_file = st.file_uploader("Product Image (optional)", type=["jpg", "jpeg", "png"])
             
             if st.form_submit_button("Add Product", type="primary"):
                 if name:
-                    bc = generate_barcode()
+                    bc = barcode_input.strip() if barcode_input else generate_barcode()
                     image_url = None
                     if image_file:
                         # Store image URL placeholder — upload to Supabase Storage in production
