@@ -2414,81 +2414,69 @@ elif st.session_state.role == "producer":
         if prods.empty:
             st.info("No products yet.")
         else:
-            # Clean product list with thumbnail
+            st.markdown("### Existing Products")
+            if st.button("Print All Barcode Labels", type="primary"):
+                pdf = generate_labels_pdf(prods.rename(columns={"name":"name"}))
+                st.download_button("Download Labels PDF", pdf, "barcode_labels.pdf")
             for _, row in prods.iterrows():
-                cols = st.columns([0.7, 3.5, 1, 1])
-                with cols[0]:
-                    img = row.get("image_url") or ""
-                    if img.startswith("data:"):
-                        st.image(img, width=48)
-                    else:
-                        if st.button("add", key=f"addimg_{row['id']}", use_container_width=True):
-                            st.session_state[f"upload_{row['id']}"] = True
-                with cols[1]:
-                    st.markdown(f"**{row['name']}**")
-                with cols[2]:
-                    st.write(f"${row['price']:.2f}")
-                with cols[3]:
-                    st.write(int(row["inventory"]))
-                if st.session_state.get(f"upload_{row['id']}"):
-                    up = st.file_uploader("Photo", type=["jpg","jpeg","png"], key=f"up_{row['id']}", label_visibility="collapsed")
-                    if up and st.button("Save", key=f"saveimg_{row['id']}"):
-                        import base64
-                        from PIL import Image
-                        import io
-                        img = Image.open(io.BytesIO(up.getvalue()))
-                        img.thumbnail((200, 200))
-                        buf = io.BytesIO()
-                        img.save(buf, format="JPEG", quality=80)
-                        b64 = base64.b64encode(buf.getvalue()).decode()
-                        data_url = f"data:image/jpeg;base64,{b64}"
-                        conn = get_conn()
-                        conn.execute("UPDATE products SET image_url=? WHERE id=?", (data_url, int(row['id'])))
-                        conn.commit()
-                        conn.close()
-                        st.session_state.pop(f"upload_{row['id']}", None)
-                        st.rerun()
-            st.markdown("---")
-            for _, row in prods.iterrows():
-                with st.expander(f"Edit — {row['name']}"):
-                    new_price = st.number_input("Price", value=float(row['price']), min_value=0.01, key=f"p_{row['id']}")
-                    cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
-                    cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
-                    current = row['category'] if row['category'] in cat_options else ""
-                    new_cat = st.selectbox("Category", cat_options, index=cat_options.index(current) if current else 0, key=f"c_{row['id']}")
-                    adj = st.number_input("Adjust Inventory (+/-)", value=0, step=1, key=f"a_{row['id']}")
-                    new_image = st.file_uploader("Change Photo", type=["jpg", "jpeg", "png"], key=f"img_{row['id']}")
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        if st.button("Save", key=f"s_{row['id']}"):
-                            image_url = row.get('image_url')
-                            if new_image:
-                                import base64
-                                from PIL import Image
-                                import io
-                                img = Image.open(io.BytesIO(new_image.getvalue()))
-                                img.thumbnail((200, 200))
-                                buf = io.BytesIO()
-                                img.save(buf, format="JPEG", quality=80)
-                                b64 = base64.b64encode(buf.getvalue()).decode()
-                                image_url = f"data:image/jpeg;base64,{b64}"
-                            conn = get_conn()
-                            conn.execute("UPDATE products SET price=?, category=?, inventory=inventory+?, image_url=? WHERE id=?",
-                                         (new_price, new_cat, adj, image_url, int(row['id'])))
-                            conn.commit()
-                            conn.close()
-                            if adj:
-                                log_inventory_change(int(row['id']), adj, "Adjustment", "")
-                            st.success("Saved")
-                            st.rerun()
-                    with col2:
-                        if st.button("Delete", key=f"d_{row['id']}"):
-                            conn = get_conn()
-                            conn.execute("DELETE FROM products WHERE id=?", (int(row['id']),))
-                            conn.commit()
-                            conn.close()
-                            st.success("Deleted")
-                            st.rerun()
+                with st.container(border=True):
+                    cols = st.columns([0.6, 2.5, 0.8, 0.7])
+                    with cols[0]:
+                        img = row.get("image_url") or ""
+                        if str(img).startswith("data:"):
+                            st.image(img, width=40)
+                        else:
+                            st.caption("—")
+                    with cols[1]:
+                        st.markdown(f"**{row['name']}**")
+                        st.caption(row.get("category") or "")
+                    with cols[2]:
+                        st.write(f"${row['price']:.2f}")
+                    with cols[3]:
+                        st.write(int(row["inventory"]))
+                    with st.expander("Edit"):
+                        new_price = st.number_input("Price", value=float(row['price']), min_value=0.01, key=f"p_{row['id']}")
+                        cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
+                        cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
+                        current = row['category'] if row['category'] in cat_options else ""
+                        new_cat = st.selectbox("Category", cat_options, index=cat_options.index(current) if current else 0, key=f"c_{row['id']}")
+                        adj = st.number_input("Adjust Inventory", value=0, step=1, key=f"a_{row['id']}")
+                        new_image = st.file_uploader("Photo", type=["jpg","jpeg","png"], key=f"img_{row['id']}")
+                        c1, c2, c3 = st.columns(3)
+                        with c1:
+                            if st.button("Save", key=f"s_{row['id']}", type="primary"):
+                                image_url = row.get('image_url')
+                                if new_image:
+                                    import base64
+                                    from PIL import Image
+                                    import io
+                                    img = Image.open(io.BytesIO(new_image.getvalue()))
+                                    img.thumbnail((200, 200))
+                                    buf = io.BytesIO()
+                                    img.save(buf, format="JPEG", quality=80)
+                                    b64 = base64.b64encode(buf.getvalue()).decode()
+                                    image_url = f"data:image/jpeg;base64,{b64}"
+                                conn = get_conn()
+                                conn.execute("UPDATE products SET price=?, category=?, inventory=inventory+?, image_url=? WHERE id=?",
+                                             (new_price, new_cat, adj, image_url, int(row['id'])))
+                                conn.commit()
+                                conn.close()
+                                if adj:
+                                    log_inventory_change(int(row['id']), adj, "Adjustment", "")
+                                st.success("Saved")
+                                st.rerun()
+                        with c2:
+                            if st.button("Delete", key=f"d_{row['id']}"):
+                                conn = get_conn()
+                                conn.execute("DELETE FROM products WHERE id=?", (int(row['id']),))
+                                conn.commit()
+                                conn.close()
+                                st.success("Deleted")
+                                st.rerun()
+                        with c3:
+                            single = prods[prods.id == row['id']]
+                            pdf = generate_labels_pdf(single.rename(columns={"name":"name"}))
+                            st.download_button("Barcode", pdf, f"barcode_{row['barcode']}.pdf", key=f"bc_{row['id']}")
 
     elif page == "Add Production":
         st.header(f"{vname} — Add Production")
