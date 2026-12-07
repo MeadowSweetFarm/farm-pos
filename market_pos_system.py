@@ -2282,25 +2282,19 @@ elif st.session_state.role == "producer":
         """, get_conn(), params=(vid,))
         if not prods.empty:
             for _, row in prods.iterrows():
-                cols = st.columns([0.5, 2, 1, 1, 1])
+                cols = st.columns([1.2, 1, 1, 1])
                 with cols[0]:
                     img = row.get("image_url") or ""
                     if str(img).startswith("data:"):
-                        st.image(img, width=36)
-                    else:
-                        st.caption("—")
-                with cols[1]:
+                        st.image(img, width=32)
                     st.write(f"**{row['name']}**")
+                with cols[1]:
+                    st.metric("On Hand", int(row["on_hand"]))
                 with cols[2]:
-                    st.caption("On Hand")
-                    st.write(int(row["on_hand"]))
-                with cols[3]:
-                    st.caption("Locations")
-                    if st.button(str(int(row["location_total"])), key=f"loc_{row['id']}"):
+                    if st.button(f"Loc {int(row['location_total'])}", key=f"loc_{row['id']}"):
                         st.session_state[f"showloc_{row['id']}"] = not st.session_state.get(f"showloc_{row['id']}", False)
-                with cols[4]:
-                    st.caption("Pre-del")
-                    st.write(int(row["predelivery_qty"]))
+                with cols[3]:
+                    st.metric("Pre-del", int(row["predelivery_qty"]))
                 if st.session_state.get(f"showloc_{row['id']}"):
                     locs = read_sql("""
                         SELECT l.name, COALESCE(li.inventory, 0) as qty
