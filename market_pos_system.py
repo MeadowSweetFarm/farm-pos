@@ -625,7 +625,6 @@ if "approve" in query_params and st.session_state.role is None:
             total = (items["quantity"] * items["unit_price"]).sum()
             st.metric("Total", f"${total:.2f}")
         if st.button("Confirm and Pay", type="primary"):
-            # Create Stripe Checkout session
             try:
                 import stripe
                 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY")
@@ -644,20 +643,14 @@ if "approve" in query_params and st.session_state.role is None:
                         success_url=f"https://www.farmfreshmt.com/?paid={order_num}",
                         cancel_url=f"https://www.farmfreshmt.com/?approve={order_num}",
                     )
-                    st.markdown(f'<a href="{session.url}" target="_blank">Click here to pay with Stripe</a>', unsafe_allow_html=True)
+                    st.success("Click the link below to pay:")
+                    st.markdown(f'**[Pay with Stripe]({session.url})**')
+                    st.stop()
                 else:
-                    st.warning("Stripe is not configured. Order marked as paid.")
-                    conn = get_conn()
-                    conn.execute("UPDATE predelivery_orders SET status='Ready for Delivery', customer_approved_at=CURRENT_TIMESTAMP WHERE id=?", (int(o.id),))
-                    conn.commit()
-                    conn.close()
-                    st.success("Order confirmed and marked paid. Receipt will be emailed.")
-                    if o.customer_email:
-                        send_email(o.customer_email, f"Receipt for {order_num}", f"Your order {order_num} is confirmed and paid. Total: ${total:.2f}. Pickup: {o.requested_pickup_date}")
+                    st.warning("Stripe is not configured.")
             except Exception as e:
                 st.error(f"Payment error: {e}")
-            st.query_params.clear()
-            st.rerun()
+                st.stop()
         st.stop()
     else:
         st.error("Order not found.")
