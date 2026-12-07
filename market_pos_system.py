@@ -606,7 +606,9 @@ if "approve" in query_params and st.session_state.role is None:
         st.header(f"Confirm Order {order_num}")
         st.write(f"Customer: {o.customer_name}")
         st.write(f"Pickup: {o.requested_pickup_date}")
-        items = read_sql("SELECT * FROM predelivery_items WHERE order_id=?", get_conn(), params=(int(o.id),))
+        items = read_sql("""SELECT p.name, pi.quantity, pi.unit_price 
+                            FROM predelivery_items pi JOIN products p ON pi.product_id=p.id
+                            WHERE pi.order_id=?""", get_conn(), params=(int(o.id),))
         if not items.empty:
             st.dataframe(items[["name", "quantity", "unit_price"]])
             total = (items["quantity"] * items["unit_price"]).sum()
