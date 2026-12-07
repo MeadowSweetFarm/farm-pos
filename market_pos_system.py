@@ -604,7 +604,7 @@ if "paid" in query_params:
     conn.execute("UPDATE predelivery_orders SET status='Ready for Delivery', customer_approved_at=CURRENT_TIMESTAMP WHERE order_number=?", (order_num,))
     conn.commit()
     conn.close()
-    st.success(f"Payment received for {order_num}. Order is ready for pickup.")
+    st.success(f"Payment received for {order_num}. Order is ready for scheduled pickup.")
     st.query_params.clear()
     st.stop()
 
@@ -678,7 +678,7 @@ if "location_id" in query_params and st.session_state.role is None:
         pass
 
 # Customer predelivery order review (when logged in)
-if st.session_state.get("customer_id") and st.session_state.get("role") is None:
+if st.session_state.get("customer_id") and st.session_state.get("role") is None and not st.session_state.get("predelivery_mode"):
     if st.button("← Back to Home"):
         st.session_state.customer_id = None
         st.rerun()
@@ -767,8 +767,16 @@ if st.session_state.role is None:
                         qtys[p.id] = st.number_input(f"{p['name']} (${p.price:.2f}) — Producer Inventory: {avail}", 
                                                      min_value=0, max_value=avail, value=0, key=f"pre_{p.id}")
                     pickup = st.date_input("Requested Pickup Date", min_value=date.today())
-                    cust_name = st.text_input("Your Name")
-                    cust_email = st.text_input("Your Email")
+                    # Auto-fill if customer is logged in
+                    cust_name = ""
+                    cust_email = ""
+                    if st.session_state.get("customer_id"):
+                        cust = read_sql("SELECT name, email FROM customers WHERE id=?", get_conn(), params=(st.session_state.customer_id,))
+                        if not cust.empty:
+                            cust_name = cust.iloc[0].name
+                            cust_email = cust.iloc[0].email
+                    cust_name = st.text_input("Your Name", value=cust_name)
+                    cust_email = st.text_input("Your Email", value=cust_email)
                     if st.button("Submit Request", type="primary") and cust_email and any(qtys.values()):
                         import uuid
                         order_num = "PRE-" + uuid.uuid4().hex[:8].upper()
@@ -2684,7 +2692,10 @@ Please approve and pay: {approval_link}
                     send_email(orow.customer_email, f"Approve Predelivery Order {orow.order_number}", body)
                     st.rerun()
             else:
-                st.info("Approval email already sent. Status will change to Ready for Delivery when customer pays.")
+                if orow.status == "Ready for Delivery":
+                    st.success("Payment received. Order is ready for scheduled pickup.")
+                else:
+                    st.info("Approval email already sent. Status will change to Ready for Delivery when customer pays.")
             if st.button("Delete Order", type="secondary"):
                 conn = get_conn()
                 conn.execute("DELETE FROM predelivery_items WHERE order_id=?", (int(orow.id),))
@@ -2854,7 +2865,6 @@ elif st.session_state.role == "customer":
                                     "quantity": item["qty"],
                                 })
                             session = stripe.checkout.Session.create(
-                                payment_method_types=["card"],
                                 line_items=line_items,
                                 mode="payment",
                                 success_url=st.context.url + "?payment=success",
