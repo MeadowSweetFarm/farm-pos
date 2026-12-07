@@ -597,6 +597,17 @@ if "reset" in query_params and st.session_state.role is None:
         st.error("Invalid or expired reset link.")
         st.stop()
 
+# Handle Stripe payment success
+if "paid" in query_params:
+    order_num = query_params["paid"]
+    conn = get_conn()
+    conn.execute("UPDATE predelivery_orders SET status='Ready for Delivery', customer_approved_at=CURRENT_TIMESTAMP WHERE order_number=?", (order_num,))
+    conn.commit()
+    conn.close()
+    st.success(f"Payment received for {order_num}. Order is ready for pickup.")
+    st.query_params.clear()
+    st.stop()
+
 # Handle predelivery approval link
 if "approve" in query_params and st.session_state.role is None:
     order_num = query_params["approve"]
@@ -614,14 +625,37 @@ if "approve" in query_params and st.session_state.role is None:
             total = (items["quantity"] * items["unit_price"]).sum()
             st.metric("Total", f"${total:.2f}")
         if st.button("Confirm and Pay", type="primary"):
-            conn = get_conn()
-            conn.execute("UPDATE predelivery_orders SET status='Ready for Delivery', customer_approved_at=CURRENT_TIMESTAMP WHERE id=?", (int(o.id),))
-            conn.commit()
-            conn.close()
-            st.success("Order confirmed and marked paid. Receipt will be emailed.")
-            # Email receipt
-            if o.customer_email:
-                send_email(o.customer_email, f"Receipt for {order_num}", f"Your order {order_num} is confirmed and paid. Total: ${total:.2f}. Pickup: {o.requested_date}")
+            # Create Stripe Checkout session
+            try:
+                import stripe
+                stripe.api_key = os.environ.get("STRIPE_SECRET_KEY")
+                if stripe.api_key:
+                    session = stripe.checkout.Session.create(
+                        payment_method_types=["card"],
+                        line_items=[{
+                            "price_data": {
+                                "currency": "usd",
+                                "product_data": {"name": f"Order {order_num}"},
+                                "unit_amount": int(total * 100),
+                            },
+                            "quantity": 1,
+                        }],
+                        mode="payment",
+                        success_url=f"https://www.farmfreshmt.com/?paid={order_num}",
+                        cancel_url=f"https://www.farmfreshmt.com/?approve={order_num}",
+                    )
+                    st.markdown(f'<a href="{session.url}" target="_blank">Click here to pay with Stripe</a>', unsafe_allow_html=True)
+                else:
+                    st.warning("Stripe is not configured. Order marked as paid.")
+                    conn = get_conn()
+                    conn.execute("UPDATE predelivery_orders SET status='Ready for Delivery', customer_approved_at=CURRENT_TIMESTAMP WHERE id=?", (int(o.id),))
+                    conn.commit()
+                    conn.close()
+                    st.success("Order confirmed and marked paid. Receipt will be emailed.")
+                    if o.customer_email:
+                        send_email(o.customer_email, f"Receipt for {order_num}", f"Your order {order_num} is confirmed and paid. Total: ${total:.2f}. Pickup: {o.requested_pickup_date}")
+            except Exception as e:
+                st.error(f"Payment error: {e}")
             st.query_params.clear()
             st.rerun()
         st.stop()
@@ -2659,6 +2693,14 @@ Please approve and pay: {approval_link}
                     st.rerun()
             else:
                 st.info("Approval email already sent. Status will change to Ready for Delivery when customer pays.")
+            if st.button("Delete Order", type="secondary"):
+                conn = get_conn()
+                conn.execute("DELETE FROM predelivery_items WHERE order_id=?", (int(orow.id),))
+                conn.execute("DELETE FROM predelivery_orders WHERE id=?", (int(orow.id),))
+                conn.commit()
+                conn.close()
+                st.success("Order deleted.")
+                st.rerun()
 
     elif page == "My Sales Report":
         st.header(f"{vname} — Sales")
