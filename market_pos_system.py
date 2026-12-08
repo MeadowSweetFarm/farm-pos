@@ -2811,6 +2811,9 @@ elif st.session_state.role == "customer":
     if "cart" not in st.session_state:
         st.session_state.cart = []
     
+    if st.session_state.get("clear_barcode"):
+        st.session_state.cust_barcode = ""
+        st.session_state.clear_barcode = False
     barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
     if barcode_input and barcode_input != st.session_state.get("last_barcode"):
         st.session_state.last_barcode = barcode_input
@@ -2841,7 +2844,7 @@ elif st.session_state.role == "customer":
                         "qty": 1, "vendor_id": int(p.vendor_id), "producer_name": p.producer_name
                     })
                 st.success(f"Added {p.name}")
-                st.session_state.cust_barcode = ""
+                st.session_state.clear_barcode = True
                 st.rerun()
             else:
                 st.error("Not found or out of stock at this location")
