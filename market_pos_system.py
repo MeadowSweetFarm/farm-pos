@@ -2812,7 +2812,9 @@ elif st.session_state.role == "customer":
         st.session_state.cart = []
     
     barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
-    if barcode_input:
+    if barcode_input and barcode_input != st.session_state.get("last_barcode"):
+        st.session_state.last_barcode = barcode_input
+        loc_id = st.session_state.get("location_id")
         loc_id = st.session_state.get("location_id")
         if not loc_id:
             st.error("No location selected.")
@@ -2839,6 +2841,7 @@ elif st.session_state.role == "customer":
                         "qty": 1, "vendor_id": int(p.vendor_id), "producer_name": p.producer_name
                     })
                 st.success(f"Added {p.name}")
+                st.session_state.cust_barcode = ""
                 st.rerun()
             else:
                 st.error("Not found or out of stock at this location")
