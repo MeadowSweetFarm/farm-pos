@@ -1612,6 +1612,18 @@ if st.session_state.role == "system_manager":
     elif page == "Settings":
         st.header("System Settings")
         st.info("Stripe and other global settings can be managed here.")
+        st.markdown("---")
+        st.subheader("Test SMS")
+        test_phone = st.text_input("Phone number", placeholder="+1XXXXXXXXXX")
+        if st.button("Send Test Receipt"):
+            if test_phone:
+                ok, msg = send_sms(test_phone, "Test receipt from Farm Fresh Montana. Total: $25.00. Thank you!")
+                if ok:
+                    st.success("Test SMS sent")
+                else:
+                    st.error(msg)
+            else:
+                st.warning("Enter a phone number")
 
 # ==================== LOCATION ADMIN PAGES ====================
 elif st.session_state.role == "location_admin":
