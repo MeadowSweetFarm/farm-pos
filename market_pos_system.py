@@ -615,6 +615,16 @@ def logout():
 
 # Handle password reset link
 query_params = st.query_params
+if query_params.get("page") == "policies":
+    st.header("Privacy Policy")
+    st.write("**Farm Fresh Montana**")
+    st.write("We collect your name, email, phone, and order details to process orders and send confirmations. We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes. You may opt out of SMS by replying STOP.")
+    st.markdown("---")
+    st.header("Terms & Conditions")
+    st.write("**Farm Fresh Montana**")
+    st.write("By using this service you agree to these terms. Predelivery orders are paid before pickup. Location orders are paid at checkout. All sales are final unless stated by the producer.")
+    st.write("**SMS Terms:** By providing your phone number you consent to receive order messages. Message and data rates may apply. Reply STOP to opt out. Reply HELP for help.")
+    st.stop()
 if "reset" in query_params and st.session_state.role is None:
     reset_token = query_params["reset"]
     row = read_sql("SELECT id, email FROM customers WHERE login_token=?", get_conn(), params=(reset_token,))
@@ -885,6 +895,7 @@ if st.session_state.role is None:
     
     st.markdown("---")
     st.markdown('<div class="section-title">Customer Account</div>', unsafe_allow_html=True)
+    st.markdown('<p style="text-align:center; margin-top:2rem;"><a href="?page=policies">Privacy Policy & Terms</a></p>', unsafe_allow_html=True)
     tab_login, tab_signup = st.tabs(["Log In", "Create Account"])
     with tab_login:
         login_email = st.text_input("Email", key="cust_login_email")
