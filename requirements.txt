@@ -1,0 +1,13 @@
+streamlit
+pandas
+python-barcode
+pillow
+reportlab
+openpyxl
+stripe
+flask
+psycopg2-binary
+requests
+bcrypt
+pytz
+qrcode
