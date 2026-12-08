@@ -1063,7 +1063,7 @@ if st.session_state.role is None:
     q1, q2, q3, q4 = st.columns(4)
     with q1:
         if st.button("System Manager\nStaff Access", use_container_width=True):
-            st.session_state.role = "system_manager"
+            st.session_state.role = "system_login"
             st.rerun()
     with q2:
         if st.button("Location Admin\nManage Your Market", use_container_width=True):
@@ -1079,6 +1079,20 @@ if st.session_state.role is None:
             st.rerun()
     
     st.markdown("<br><p style='text-align:center; color:#8A7A68; font-size:0.9rem;'>Supporting Montana Farms & Ranches · Local. Fresh. Trusted.</p>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align:center; color:#1B4D3E; font-size:0.85rem;'>On your phone: tap Share → Add to Home Screen to install the app.</p>", unsafe_allow_html=True)
+    st.stop()
+
+if st.session_state.role == "system_login":
+    st.subheader("System Manager Login")
+    pw = st.text_input("Password", type="password")
+    if st.button("Login"):
+        correct = get_setting("system_admin_password") or os.environ.get("SYSTEM_ADMIN_PASSWORD", "admin123")
+        if pw == correct:
+            st.session_state.role = "system_manager"
+            st.rerun()
+        else:
+            st.error("Incorrect password")
+    if st.button("Back"): logout()
     st.stop()
 
 if st.session_state.role == "location_select":
@@ -1625,7 +1639,20 @@ if st.session_state.role == "system_manager":
 
     elif page == "Settings":
         st.header("System Settings")
-        st.info("Stripe and other global settings can be managed here.")
+        st.subheader("System Administrator")
+        admin_name = st.text_input("Name", value=get_setting("admin_name", ""))
+        admin_email = st.text_input("Email", value=get_setting("admin_email", ""))
+        admin_phone = st.text_input("Phone", value=get_setting("admin_phone", ""))
+        admin_address = st.text_area("Address", value=get_setting("admin_address", ""))
+        new_pw = st.text_input("New Password (leave blank to keep current)", type="password")
+        if st.button("Save Admin Info"):
+            set_setting("admin_name", admin_name)
+            set_setting("admin_email", admin_email)
+            set_setting("admin_phone", admin_phone)
+            set_setting("admin_address", admin_address)
+            if new_pw:
+                set_setting("system_admin_password", new_pw)
+            st.success("Admin information saved.")
         st.markdown("---")
         st.subheader("Test SMS")
         test_phone = st.text_input("Phone number", placeholder="+1XXXXXXXXXX")
