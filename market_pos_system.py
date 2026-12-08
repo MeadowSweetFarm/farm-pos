@@ -937,9 +937,12 @@ if st.session_state.role is None:
         su_pw = st.text_input("Password * (min 7 characters, letters and numbers)", type="password")
         su_phone = st.text_input("Phone (optional)")
         su_addr = st.text_input("Address (optional)")
-        st.caption("By creating an account you agree to the [Privacy Policy](https://superb-chebakia-5ce2cb.netlify.app/privacy.html) and [Terms & Conditions](https://superb-chebakia-5ce2cb.netlify.app/terms.html). You consent to receive SMS order receipts. Reply STOP to opt out. Message and data rates may apply.")
+        sms_consent = st.checkbox("I agree to receive SMS order receipts and updates. Message and data rates may apply. Reply STOP to opt out.")
+        st.caption("By creating an account you agree to the [Privacy Policy](https://superb-chebakia-5ce2cb.netlify.app/privacy.html) and [Terms & Conditions](https://superb-chebakia-5ce2cb.netlify.app/terms.html).")
         if st.button("Create Account"):
-            if not su_name or not su_email or not su_pw:
+            if not sms_consent:
+                st.warning("Please check the box to consent to SMS messages.")
+            elif not su_name or not su_email or not su_pw:
                 st.warning("Name, email, and password are required.")
             elif len(su_pw) < 7 or not any(c.isalpha() for c in su_pw) or not any(c.isdigit() for c in su_pw):
                 st.warning("Password must be at least 7 characters with letters and numbers.")
