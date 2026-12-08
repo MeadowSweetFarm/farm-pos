@@ -477,6 +477,7 @@ try:
         "ALTER TABLE vendors ADD COLUMN website TEXT",
         "ALTER TABLE locations ADD COLUMN schedule TEXT",
         "ALTER TABLE locations ADD COLUMN logo_url TEXT",
+        "ALTER TABLE sales ADD COLUMN customer_id INTEGER",
         "ALTER TABLE locations ADD COLUMN stripe_account_id TEXT",
         "ALTER TABLE customers ADD COLUMN suspended INTEGER DEFAULT 0",
         "ALTER TABLE customers ADD COLUMN birthday DATE",
@@ -703,27 +704,26 @@ if st.session_state.get("customer_id") and st.session_state.get("role") is None 
                                     WHERE pi.order_id=?""", get_conn(), params=(int(orow.id),))
                 if not items.empty:
                     st.dataframe(items, use_container_width=True)
-                if orow.status in ("Producer Reviewed", "Pending Payment"):
-                    if st.button(f"Confirm & Complete {orow.order_number}", key=f"conf_{orow.id}"):
-                        conn = get_conn()
-                        conn.execute("""UPDATE predelivery_orders SET status='Ready for Delivery', 
-                                        customer_approved_at=CURRENT_TIMESTAMP WHERE id=?""", (int(orow.id),))
-                        conn.commit()
-                        conn.close()
-                        st.success(f"Order {orow.order_number} confirmed. Receipt will be emailed.")
-                        st.rerun()
-                elif orow.status == "Ready for Delivery":
-                    if st.button(f"Mark as Picked Up", key=f"pick_{orow.id}"):
-                        conn = get_conn()
-                        conn.execute("UPDATE predelivery_orders SET status='Picked Up' WHERE id=?", (int(orow.id),))
-                        conn.commit()
-                        conn.close()
-                        st.success(f"Order {orow.order_number} marked as picked up.")
-                        st.rerun()
         if not history.empty:
-            with st.expander("History"):
+            with st.expander("Predelivery History"):
                 for _, orow in history.iterrows():
                     st.write(f"{orow.order_number} — {orow.status} — Pickup {orow.requested_pickup_date}")
+    st.markdown("---")
+    st.header("Location Purchases")
+    loc_sales = read_sql("""SELECT s.id, s.sale_date, l.name as location, s.total_amount, s.payment_method
+                            FROM sales s JOIN locations l ON s.location_id = l.id
+                            WHERE s.customer_id = ? ORDER BY s.sale_date DESC""",
+                         get_conn(), params=(st.session_state.customer_id,))
+    if loc_sales.empty:
+        st.info("No location purchases yet.")
+    else:
+        for _, srow in loc_sales.iterrows():
+            with st.expander(f"{srow.location} — {srow.sale_date} — ${srow.total_amount:.2f}"):
+                items = read_sql("""SELECT p.name, si.quantity, si.unit_price, si.line_total
+                                    FROM sale_items si JOIN products p ON si.product_id=p.id
+                                    WHERE si.sale_id=?""", get_conn(), params=(int(srow.id),))
+                if not items.empty:
+                    st.dataframe(items, use_container_width=True)
     st.stop()
     st.session_state.role = None
     st.session_state.vendor_id = None
@@ -2807,6 +2807,25 @@ elif st.session_state.role == "customer":
     tab_scan, tab_pickup = st.tabs(["Scan Items", "Pickup Order"])
     with tab_scan:
         st.caption("Scan a barcode or type it below to add items.")
+        # Customer identification
+        if not st.session_state.get("checkout_customer_id"):
+            cust_input = st.text_input("Customer QR or Email (optional)", placeholder="Scan QR or enter email")
+            if cust_input:
+                cust = read_sql("SELECT id, name, email FROM customers WHERE login_token=? OR email=?", get_conn(), params=(cust_input.strip(), cust_input.strip()))
+                if not cust.empty:
+                    st.session_state.checkout_customer_id = int(cust.iloc[0].id)
+                    st.session_state.checkout_customer_name = cust.iloc[0].name
+                    st.success(f"Customer: {cust.iloc[0].name}")
+                    st.rerun()
+                else:
+                    st.warning("Customer not found. Continuing as guest.")
+        else:
+            st.info(f"Customer: {st.session_state.get('checkout_customer_name')}")
+            if st.button("Clear Customer"):
+                st.session_state.checkout_customer_id = None
+                st.session_state.checkout_customer_name = None
+                st.rerun()
+        barcode_input = st.text_input("Barcode", key="cust_barcode", placeholder="Scan or type barcode")
     
     if "cart" not in st.session_state:
         st.session_state.cart = []
@@ -2921,8 +2940,8 @@ elif st.session_state.role == "customer":
                     conn = get_conn()
                     c = conn.cursor()
                     loc_id = st.session_state.get("location_id")
-                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)", 
-                              (loc_id, float(total), payment_method))
+                    c.execute("INSERT INTO sales (location_id, total_amount, payment_method, customer_id) VALUES (?,?,?,?)", 
+                              (loc_id, float(total), payment_method, st.session_state.get("checkout_customer_id")))
                     sale_id = c.lastrowid
                     for item in st.session_state.cart:
                         c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
