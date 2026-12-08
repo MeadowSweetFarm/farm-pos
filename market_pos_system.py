@@ -2796,9 +2796,17 @@ elif st.session_state.role == "customer":
     
     st.header("Checkout")
     loc_name = st.session_state.get("location_name", "")
+    loc_id = st.session_state.get("location_id")
+    if loc_id:
+        loc_logo = read_sql("SELECT logo_url FROM locations WHERE id=?", get_conn(), params=(loc_id,))
+        logo = loc_logo.iloc[0].get("logo_url") if not loc_logo.empty else None
+        if logo:
+            st.image(logo, width=120)
     if loc_name:
         st.subheader(loc_name)
-    st.caption("Scan a barcode or type it below to add items.")
+    tab_scan, tab_pickup = st.tabs(["Scan Items", "Pickup Order"])
+    with tab_scan:
+        st.caption("Scan a barcode or type it below to add items.")
     
     if "cart" not in st.session_state:
         st.session_state.cart = []
@@ -2931,5 +2939,33 @@ elif st.session_state.role == "customer":
                 st.rerun()
     else:
         st.info("Your cart is empty. Scan a product to begin.")
+    with tab_pickup:
+        st.subheader("Pickup Predelivery Order")
+        order_num = st.text_input("Enter Order Number", placeholder="PRE-XXXXXX", key="cust_loc_pickup")
+        if order_num:
+            order = read_sql("SELECT * FROM predelivery_orders WHERE order_number=?", get_conn(), params=(order_num.strip(),))
+            if order.empty:
+                st.error("Order not found.")
+            else:
+                o = order.iloc[0]
+                st.write(f"Customer: {o.customer_name}")
+                st.write(f"Status: {o.status}")
+                items = read_sql("""SELECT p.name, pi.quantity FROM predelivery_items pi 
+                                    JOIN products p ON pi.product_id=p.id WHERE pi.order_id=?""", 
+                                 get_conn(), params=(int(o.id),))
+                if not items.empty:
+                    st.dataframe(items, use_container_width=True)
+                if o.status == "Ready for Delivery":
+                    if st.button("Mark as Picked Up", type="primary", key="cust_pick_btn"):
+                        conn = get_conn()
+                        conn.execute("UPDATE predelivery_orders SET status='Picked Up' WHERE id=?", (int(o.id),))
+                        conn.commit()
+                        conn.close()
+                        st.success("Order marked as picked up.")
+                        st.rerun()
+                elif o.status == "Picked Up":
+                    st.info("Already picked up.")
+                else:
+                    st.warning("Order is not ready for pickup.")
 
 st.caption(f"Database: {DB_MODE} · Barcode labels, PDF reports, Excel exports, and Stripe Connect structure included.")
