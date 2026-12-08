@@ -2922,12 +2922,12 @@ elif st.session_state.role == "customer":
                     c = conn.cursor()
                     loc_id = st.session_state.get("location_id")
                     c.execute("INSERT INTO sales (location_id, total_amount, payment_method) VALUES (?,?,?)", 
-                              (loc_id, total, payment_method))
+                              (loc_id, float(total), payment_method))
                     sale_id = c.lastrowid
                     for item in st.session_state.cart:
                         c.execute("""INSERT INTO sale_items (sale_id, product_id, vendor_id, quantity, unit_price, line_total)
                                      VALUES (?,?,?,?,?,?)""", (sale_id, item["product_id"], item["vendor_id"],
-                                     item["qty"], item["price"], item["price"]*item["qty"]))
+                                     item["qty"], float(item["price"]), float(item["price"])*item["qty"]))
                         c.execute("UPDATE location_inventory SET inventory = inventory - ? WHERE location_id=? AND product_id=?",
                                   (item["qty"], loc_id, item["product_id"]))
                         log_inventory_change(item["product_id"], -item["qty"], "Sale", f"Sale #{sale_id}")
