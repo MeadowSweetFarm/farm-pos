@@ -333,6 +333,14 @@ def init_db():
             arrived_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             method TEXT DEFAULT 'QR'
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_type TEXT,
+            user_id INTEGER,
+            action TEXT,
+            details TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )''')
     conn.commit()
     conn.close()
 
@@ -439,6 +447,16 @@ def read_sql(sql, conn=None, params=None):
     if USE_POSTGRES and params is not None:
         sql = sql.replace("?", "%s")
     return pd.read_sql(sql, conn, params=params)
+
+def log_audit(user_type, user_id, action, details=""):
+    try:
+        conn = get_conn()
+        conn.execute("INSERT INTO audit_log (user_type, user_id, action, details) VALUES (?,?,?,?)",
+                     (user_type, user_id, action, details))
+        conn.commit()
+        conn.close()
+    except:
+        pass
 
 def log_inventory_change(product_id, change_qty, reason, notes="", conn=None):
     close_after = False
@@ -1099,7 +1117,7 @@ if st.session_state.role == "system_manager":
 elif st.session_state.role == "location_admin":
     pages = ["Location Dashboard", "Location Information", "Producers", "All Inventory", "Checkout / POS", "Pickup", "Reports", "Settlements & Payments"]
 elif st.session_state.role == "producer":
-    pages = ["My Inventory", "Add Production", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report"]
+    pages = ["My Inventory", "Add Production", "Add / Edit Products", "Deliver to Location", "Predelivery Orders", "My Sales Report", "Payouts"]
 else:
     pages = ["Checkout"]
 
@@ -2333,6 +2351,16 @@ elif st.session_state.role == "producer":
     
     if page == "My Inventory":
         st.header(f"{vname} — Inventory")
+        # Low stock alerts
+        low = read_sql("""SELECT p.name, COALESCE(li.inventory,0) as qty, l.name as location
+                          FROM products p
+                          JOIN location_inventory li ON li.product_id = p.id
+                          JOIN locations l ON li.location_id = l.id
+                          WHERE p.vendor_id = ? AND li.inventory < 5
+                          ORDER BY li.inventory""", get_conn(), params=(vid,))
+        if not low.empty:
+            st.warning("Low Stock")
+            st.dataframe(low, use_container_width=True)
         prods = read_sql("""
             SELECT p.id, p.name, p.price, p.inventory as on_hand, p.barcode, p.image_url,
                    COALESCE(SUM(li.inventory), 0) as location_total,
@@ -2537,6 +2565,26 @@ elif st.session_state.role == "producer":
                             single = prods[prods.id == row['id']]
                             pdf = generate_labels_pdf(single.rename(columns={"name":"name"}))
                             st.download_button("Barcode", pdf, f"barcode_{row['barcode']}.pdf", key=f"bc_{row['id']}")
+
+        st.markdown("---")
+        st.subheader("Bulk Price Change")
+        prods_bp = read_sql("SELECT id, name, price FROM products WHERE vendor_id=?", get_conn(), params=(vid,))
+        if not prods_bp.empty:
+            for _, bp in prods_bp.iterrows():
+                cols = st.columns([2, 1, 1])
+                with cols[0]:
+                    st.write(bp.name)
+                with cols[1]:
+                    new_p = st.number_input("New Price", value=float(bp.price), min_value=0.01, key=f"bp_{bp.id}", label_visibility="collapsed")
+                with cols[2]:
+                    if st.button("Update", key=f"bpu_{bp.id}"):
+                        conn = get_conn()
+                        conn.execute("UPDATE products SET price=? WHERE id=?", (float(new_p), int(bp.id)))
+                        conn.commit()
+                        conn.close()
+                        log_audit("producer", vid, "Price Change", f"{bp.name} to ${new_p}")
+                        st.success("Updated")
+                        st.rerun()
 
     elif page == "Add Production":
         st.header(f"{vname} — Add Production")
@@ -2751,6 +2799,32 @@ Please approve and pay: {approval_link}
                 conn.close()
                 st.success("Order deleted.")
                 st.rerun()
+
+    elif page == "Payouts":
+        st.header(f"{vname} — Payouts")
+        d1 = st.date_input("From", date.today()-timedelta(days=30), key="pay_from")
+        d2 = st.date_input("To", date.today(), key="pay_to")
+        sales = read_sql("""
+            SELECT s.sale_date, l.name as location, SUM(si.line_total) as gross
+            FROM sale_items si
+            JOIN sales s ON si.sale_id = s.id
+            JOIN locations l ON s.location_id = l.id
+            WHERE si.vendor_id = ? AND date(s.sale_date) BETWEEN ? AND ?
+            GROUP BY s.sale_date, l.name
+            ORDER BY s.sale_date DESC
+        """, get_conn(), params=(vid, d1.isoformat(), d2.isoformat()))
+        if not sales.empty:
+            st.dataframe(sales, use_container_width=True)
+            total = sales["gross"].sum()
+            fee_pct = read_sql("SELECT fee_percent FROM vendors WHERE id=?", get_conn(), params=(vid,)).iloc[0,0]
+            fee = total * (fee_pct/100)
+            net = total - fee
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Gross", f"${total:.2f}")
+            c2.metric(f"Location Fee ({fee_pct}%)", f"${fee:.2f}")
+            c3.metric("Net to Producer", f"${net:.2f}")
+        else:
+            st.info("No sales in period.")
 
     elif page == "My Sales Report":
         st.header(f"{vname} — Sales")
