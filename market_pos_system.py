@@ -724,6 +724,16 @@ if st.session_state.get("customer_id") and st.session_state.get("role") is None 
                                     WHERE si.sale_id=?""", get_conn(), params=(int(srow.id),))
                 if not items.empty:
                     st.dataframe(items, use_container_width=True)
+                if st.button("Reprint Receipt", key=f"repr_{srow.id}"):
+                    st.session_state.last_receipt = {
+                        "sale_id": int(srow.id),
+                        "total": float(srow.total_amount),
+                        "payment_method": srow.payment_method,
+                        "items": [{"name": it.name, "qty": int(it.quantity), "price": float(it.unit_price), "producer_name": ""} for _, it in items.iterrows()],
+                        "location_name": srow.location,
+                        "location_id": None
+                    }
+                    st.rerun()
     st.stop()
     st.session_state.role = None
     st.session_state.vendor_id = None
@@ -1934,8 +1944,23 @@ elif st.session_state.role == "location_admin":
             st.markdown("---")
             st.markdown(f"Thank you for stopping by {rec['location_name']}")
             
+            # Email receipt if customer is registered
+            if st.session_state.get("checkout_customer_id"):
+                cust = read_sql("SELECT email FROM customers WHERE id=?", get_conn(), params=(st.session_state.checkout_customer_id,))
+                if not cust.empty:
+                    email_body = f"Receipt for {rec['location_name']}\nTotal: ${grand_total:.2f}\nPayment: {rec['payment_method']}\n\nThank you for stopping by {rec['location_name']}"
+                    ok, msg = send_email(cust.iloc[0].email, f"Receipt - {rec['location_name']}", email_body)
+                    if ok:
+                        st.success(f"Receipt emailed to {cust.iloc[0].email}")
+                    else:
+                        st.warning(f"Could not email receipt: {msg}")
+            
+            if st.button("Print Receipt"):
+                st.info("Use your browser print (Ctrl+P or Cmd+P) to print this page.")
             if st.button("Close Receipt"):
                 st.session_state.last_receipt = None
+                st.session_state.checkout_customer_id = None
+                st.session_state.checkout_customer_name = None
                 st.rerun()
 
     elif page == "Pickup":
