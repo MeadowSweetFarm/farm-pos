@@ -381,6 +381,27 @@ def get_smtp_config():
         "debug": f"SMTP_PASS len: {len(os.environ.get('SMTP_PASS',''))} | RESEND len: {len(os.environ.get('RESEND_API_KEY',''))} | keys: {[k for k in os.environ if 'RESEND' in k or 'SMTP' in k]}"
     }
 
+def send_sms(to_phone, body):
+    """Send SMS via Twilio."""
+    sid = os.environ.get("TWILIO_ACCOUNT_SID")
+    token = os.environ.get("TWILIO_AUTH_TOKEN")
+    from_num = os.environ.get("TWILIO_FROM_NUMBER")
+    if not all([sid, token, from_num, to_phone]):
+        return False, "Twilio not configured"
+    try:
+        import requests
+        r = requests.post(
+            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+            auth=(sid, token),
+            data={"From": from_num, "To": to_phone, "Body": body},
+            timeout=10
+        )
+        if r.status_code in (200, 201):
+            return True, "SMS sent"
+        return False, f"Twilio error: {r.status_code} {r.text}"
+    except Exception as e:
+        return False, str(e)
+
 def send_email(to_email, subject, body):
     """Send email via Resend HTTP API."""
     cfg = get_smtp_config()
@@ -1964,14 +1985,16 @@ elif st.session_state.role == "location_admin":
             
             # Email receipt if customer is registered
             if st.session_state.get("checkout_customer_id"):
-                cust = read_sql("SELECT email FROM customers WHERE id=?", get_conn(), params=(st.session_state.checkout_customer_id,))
+                cust = read_sql("SELECT email, phone FROM customers WHERE id=?", get_conn(), params=(st.session_state.checkout_customer_id,))
                 if not cust.empty:
                     email_body = f"Receipt for {rec['location_name']}\nTotal: ${grand_total:.2f}\nPayment: {rec['payment_method']}\n\nThank you for stopping by {rec['location_name']}"
                     ok, msg = send_email(cust.iloc[0].email, f"Receipt - {rec['location_name']}", email_body)
                     if ok:
                         st.success(f"Receipt emailed to {cust.iloc[0].email}")
-                    else:
-                        st.warning(f"Could not email receipt: {msg}")
+                    if cust.iloc[0].get("phone"):
+                        sms_ok, sms_msg = send_sms(cust.iloc[0].phone, f"Receipt {rec['location_name']}: ${grand_total:.2f}. Thank you!")
+                        if sms_ok:
+                            st.success("Receipt texted")
             
             if st.button("Print Receipt"):
                 st.info("Use your browser print (Ctrl+P or Cmd+P) to print this page.")
