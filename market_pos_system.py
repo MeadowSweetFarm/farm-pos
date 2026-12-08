@@ -895,7 +895,7 @@ if st.session_state.role is None:
     
     st.markdown("---")
     st.markdown('<div class="section-title">Customer Account</div>', unsafe_allow_html=True)
-    st.markdown('<p style="text-align:center; margin-top:2rem;"><a href="?page=policies">Privacy Policy & Terms</a></p>', unsafe_allow_html=True)
+    st.markdown('<p style="text-align:center; margin-top:1rem;"><a href="https://superb-chebakia-5ce2cb.netlify.app/privacy.html">Privacy Policy</a> | <a href="https://superb-chebakia-5ce2cb.netlify.app/terms.html">Terms & Conditions</a></p>', unsafe_allow_html=True)
     tab_login, tab_signup = st.tabs(["Log In", "Create Account"])
     with tab_login:
         login_email = st.text_input("Email", key="cust_login_email")
