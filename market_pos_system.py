@@ -736,6 +736,16 @@ if st.session_state.get("customer_id") and st.session_state.get("role") is None 
         st.session_state.predelivery_mode = True
         st.rerun()
     st.header("My Predelivery Orders")
+    with st.expander("Edit My Account"):
+        new_name = st.text_input("Name", value=st.session_state.customer_name or "")
+        new_phone = st.text_input("Phone")
+        if st.button("Save Account"):
+            conn = get_conn()
+            conn.execute("UPDATE customers SET name=? WHERE id=?", (new_name, st.session_state.customer_id))
+            conn.commit()
+            conn.close()
+            st.session_state.customer_name = new_name
+            st.success("Account updated.")
     orders = read_sql("""SELECT * FROM predelivery_orders 
                          WHERE customer_email = (SELECT email FROM customers WHERE id=?)
                          ORDER BY created_at DESC""", 
@@ -1837,7 +1847,7 @@ elif st.session_state.role == "location_admin":
                     else:
                         st.caption("—")
                 with cols[1]:
-                    st.write(f"**{row['Product']}** ({row['Producer']})")
+                    st.write(f"**{row.get('product', row.get('Product', 'Item'))}** ({row.get('producer', row.get('Producer', ''))})")
                 with cols[2]:
                     st.write(f"${row['price']:.2f}")
                 with cols[3]:
@@ -1847,7 +1857,7 @@ elif st.session_state.role == "location_admin":
             for _, row in prods.iterrows():
                 col1, col2, col3 = st.columns([3, 1, 1])
                 with col1:
-                    st.write(f"**{row['Product']}** ({row['Producer']})")
+                    st.write(f"**{row.get('product', row.get('Product', 'Item'))}** ({row.get('producer', row.get('Producer', ''))})")
                 with col2:
                     new_qty = st.number_input("Qty", value=int(row["inventory"]), min_value=0, key=f"qty_{row['product_id']}")
                 with col3:
