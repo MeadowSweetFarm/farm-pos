@@ -87,6 +87,57 @@ def get_conn():
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
+
+def split_and_transfer(sale_id, cart, location_id, total_amount, payment_intent_id=None):
+    """After a successful charge, transfer location fee and producer shares."""
+    import stripe
+    stripe.api_key = get_setting("stripe_secret_key") or os.environ.get("STRIPE_SECRET_KEY")
+    if not stripe.api_key:
+        return False, "No Stripe key"
+    try:
+        loc = read_sql("SELECT stripe_account_id, location_fee_percent FROM locations WHERE id=?", get_conn(), params=(location_id,))
+        if loc.empty or not loc.iloc[0].get("stripe_account_id"):
+            return False, "Location has no Stripe account"
+        loc_acct = loc.iloc[0]["stripe_account_id"]
+        loc_fee_pct = float(loc.iloc[0].get("location_fee_percent") or 0) / 100.0
+
+        # Group by producer
+        from collections import defaultdict
+        by_producer = defaultdict(float)
+        for item in cart:
+            by_producer[item["vendor_id"]] += item["price"] * item["qty"]
+
+        transfers = []
+        for vendor_id, amount in by_producer.items():
+            v = read_sql("SELECT stripe_account_id, name FROM vendors WHERE id=?", get_conn(), params=(vendor_id,))
+            if v.empty or not v.iloc[0].get("stripe_account_id"):
+                continue
+            producer_share = amount * (1 - loc_fee_pct)
+            loc_share = amount * loc_fee_pct
+            # Transfer producer share
+            t1 = stripe.Transfer.create(
+                amount=int(producer_share * 100),
+                currency="usd",
+                destination=v.iloc[0]["stripe_account_id"],
+                transfer_group=f"sale_{sale_id}",
+                metadata={"sale_id": str(sale_id), "vendor_id": str(vendor_id)}
+            )
+            transfers.append(t1.id)
+            # Transfer location fee
+            if loc_share > 0:
+                t2 = stripe.Transfer.create(
+                    amount=int(loc_share * 100),
+                    currency="usd",
+                    destination=loc_acct,
+                    transfer_group=f"sale_{sale_id}",
+                    metadata={"sale_id": str(sale_id), "type": "location_fee"}
+                )
+                transfers.append(t2.id)
+        return True, transfers
+    except Exception as e:
+        return False, str(e)
+
+
 def init_db():
     conn = get_conn()
     c = conn.cursor()
@@ -140,6 +191,7 @@ def init_db():
             barcode TEXT UNIQUE NOT NULL,
             inventory INTEGER DEFAULT 0,
             category TEXT,
+            unit_type TEXT DEFAULT 'each',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
@@ -274,6 +326,7 @@ def init_db():
             barcode TEXT UNIQUE NOT NULL,
             inventory INTEGER DEFAULT 0,
             category TEXT,
+            unit_type TEXT DEFAULT 'each',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS location_inventory (
@@ -521,6 +574,7 @@ try:
         "ALTER TABLE customers ADD COLUMN suspended INTEGER DEFAULT 0",
         "ALTER TABLE customers ADD COLUMN birthday DATE",
         "ALTER TABLE products ADD COLUMN image_url TEXT",
+        "ALTER TABLE products ADD COLUMN unit_type TEXT DEFAULT 'each'",
         "ALTER TABLE locations ADD COLUMN predelivery_fee_percent REAL DEFAULT 0",
     ]:
         try:
@@ -2501,6 +2555,7 @@ elif st.session_state.role == "producer":
         with st.form("add_product", clear_on_submit=True):
             name = st.text_input("Product Name")
             price = st.number_input("Price", min_value=0.01, value=5.0, step=0.25)
+            unit_type = st.selectbox("Unit", ["each", "pound"], index=0, help="Sell by each item or by the pound")
             initial_inv = st.number_input("Initial Producer Inventory", min_value=0, value=0, step=1, help="This is your stock. You must have inventory here before you can deliver to a location.")
             cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
             cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
@@ -2518,8 +2573,8 @@ elif st.session_state.role == "producer":
                     try:
                         conn = get_conn()
                         c = conn.cursor()
-                        c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category, image_url) VALUES (?,?,?,?,?,?,?)",
-                                  (vid, name, price, bc, initial_inv, category or None, image_url))
+                        c.execute("INSERT INTO products (vendor_id, name, price, barcode, inventory, category, image_url, unit_type) VALUES (?,?,?,?,?,?,?,?)",
+                                  (vid, name, price, bc, initial_inv, category or None, image_url, unit_type))
                         conn.commit()
                         conn.close()
                         st.success(f"Added {name} — Barcode: {bc}")
@@ -2582,7 +2637,7 @@ elif st.session_state.role == "producer":
         st.markdown("---")
         st.subheader("Existing Products")
         
-        prods = read_sql("SELECT id, name, price, inventory, barcode, category, image_url FROM products WHERE vendor_id=?",
+        prods = read_sql("SELECT id, name, price, inventory, barcode, category, image_url, COALESCE(unit_type, 'each') as unit_type FROM products WHERE vendor_id=?",
                             get_conn(), params=(vid,))
         
         if prods.empty:
@@ -2605,11 +2660,15 @@ elif st.session_state.role == "producer":
                         st.markdown(f"**{row['name']}**")
                         st.caption(row.get("category") or "")
                     with cols[2]:
-                        st.write(f"${row['price']:.2f}")
+                        unit = row.get("unit_type") or "each"
+                        st.write(f"${row['price']:.2f} / {unit}")
                     with cols[3]:
                         st.write(int(row["inventory"]))
                     with st.expander("Edit"):
                         new_price = st.number_input("Price", value=float(row['price']), min_value=0.01, key=f"p_{row['id']}")
+                        unit_options = ["each", "pound"]
+                        current_unit = row.get("unit_type") or "each"
+                        new_unit = st.selectbox("Unit", unit_options, index=unit_options.index(current_unit) if current_unit in unit_options else 0, key=f"u_{row['id']}")
                         cats = read_sql("SELECT name FROM categories ORDER BY name", get_conn())
                         cat_options = [""] + cats["name"].tolist() if not cats.empty else [""]
                         current = row['category'] if row['category'] in cat_options else ""
@@ -2631,8 +2690,8 @@ elif st.session_state.role == "producer":
                                     b64 = base64.b64encode(buf.getvalue()).decode()
                                     image_url = f"data:image/jpeg;base64,{b64}"
                                 conn = get_conn()
-                                conn.execute("UPDATE products SET price=?, category=?, inventory=inventory+?, image_url=? WHERE id=?",
-                                             (new_price, new_cat, adj, image_url, int(row['id'])))
+                                conn.execute("UPDATE products SET price=?, category=?, inventory=inventory+?, image_url=?, unit_type=? WHERE id=?",
+                                             (new_price, new_cat, adj, image_url, new_unit, int(row['id'])))
                                 conn.commit()
                                 conn.close()
                                 if adj:
@@ -2970,7 +3029,12 @@ elif st.session_state.role == "customer":
                                   (item["qty"], pending["location_id"], item["product_id"]))
                     conn.commit()
                     conn.close()
-                    st.success(f"Payment received. Purchase #{sale_id} for ${pending['total']:.2f} completed.")
+                    # Split funds to location and producers
+                    ok, result = split_and_transfer(sale_id, pending["cart"], pending["location_id"], pending["total"])
+                    if ok:
+                        st.success(f"Payment received. Purchase #{sale_id} for ${pending['total']:.2f} completed. Transfers created: {len(result)}")
+                    else:
+                        st.warning(f"Payment recorded (#{sale_id}) but transfer failed: {result}. Check Stripe accounts.")
                     st.session_state.cart = []
                     st.session_state.pending_checkout = None
                     st.query_params.clear()
@@ -3179,3 +3243,4 @@ elif st.session_state.role == "customer":
                     st.warning("Order is not ready for pickup.")
 
 st.caption(f"Database: {DB_MODE} · Barcode labels, PDF reports, Excel exports, and Stripe Connect structure included.")
+
